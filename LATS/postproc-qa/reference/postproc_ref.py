@@ -27,8 +27,9 @@ def erode6(mask):
     return out & m
 
 
-def major_cc(mask, frac=0.25, min_size=0):
-    """6-connected components at least ``frac`` of the largest one and ``min_size`` voxels (BFS, deterministic)."""
+def major_cc(mask, frac=0.25, min_size=0, one=False):
+    """6-connected components at least ``frac`` of the largest one and ``min_size`` voxels (BFS, deterministic);
+    ``one``: only the first such component in C order."""
     from collections import deque
     seen = np.zeros(mask.shape, dtype=bool)
     comps = []
@@ -53,6 +54,8 @@ def major_cc(mask, frac=0.25, min_size=0):
         if len(comp) >= keep:
             for x, y, z in comp:
                 out[x, y, z] = True
+            if one:
+                break
     return out
 
 
@@ -281,17 +284,14 @@ def order_inflong(labels):
 
 
 def largest_piece(labels):
-    keep = major_cc(labels > 0, 1.0)
+    keep = major_cc(labels > 0, 1.0, one=True)
     return np.where(keep, labels, 0).astype(labels.dtype)
 
 
 def smooth_labels(labels, zooms, sigma_mm=1.0):
-    """Smooths the outline and the muscle boundaries."""
-    s = [sigma_mm / z for z in zooms]
-    keep = _gaussian(labels > 0, s) >= 0.5
-    stack = np.stack([_gaussian(labels == k, s) for k in LABELS], axis=-1)
-    win = np.argmax(stack, axis=-1) + 1
-    return np.where(keep, win, 0).astype(labels.dtype)
+    """Smooths the outline by removal only: tongue where the blurred outline is under half goes; the rest keeps its label."""
+    keep = _gaussian(labels > 0, [sigma_mm / z for z in zooms]) >= 0.5
+    return np.where(keep, labels, 0).astype(labels.dtype)
 
 
 def _gaussian(mask, sigmas):

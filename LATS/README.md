@@ -16,9 +16,9 @@ The atlas prior is built from the probabilistic tongue atlas at https://osf.io/w
    superior longitudinal as a continuous cap over the dorsum, trims superior and inferior longitudinal surface voxels
    outside each muscle's own intensity band (`--sl-trim-layers`, `--il-trim-layers`, `--trim-sd`), moves inferior
    longitudinal lying above superior longitudinal, removes thick dark tongue joined to the outside (`--dark-sd`), drops
-   tongue below the segmenter probability set by `--prob-cut` (0.99; 0 turns it off), smooths (1 mm), removes genioglossus at the side or top of
+   tongue below the segmenter probability set by `--prob-cut` (0.99; 0 turns it off), smooths the outline (1 mm; it only removes voxels and never changes a voxel's muscle), removes genioglossus at the side or top of
    the tongue or far in front of vertical or superior longitudinal, gives stray pieces to what surrounds them and keeps
-   one connected tongue. The outermost side voxel of vertical and superior longitudinal is removed (`--no-side-shave`). Each session's warped labels are smoothed and cleaned the same way. `--no-autofix` skips both.
+   one connected tongue. The outermost side voxel of vertical and superior longitudinal is removed (`--no-side-shave`). In each session's warped labels, stray pieces go to what surrounds them and one connected tongue is kept, as for the template; sessions are not smoothed. `--no-autofix` skips both.
 6. `register`, `warp_labels`: register the SST to each crop and warp its labels to native space.
 7. `jacobian`: per-label log-Jacobian volumes (two or more sessions).
 8. `stats`, `shape`: label volumes, Jacobian change from the first session, left/right shape descriptors and meshes.
@@ -48,6 +48,9 @@ Give one image per session, in acquisition order. Main flags: `--container`, `--
   and `labels_lateral/` (labels in each session's native space; the unfixed warps are in `intermediate/`). Left and right are split at the template's mirror-symmetry plane, recorded in `sst/midline.json`.
 - After QA, `lats -o <run> --qa-labels <corrected template labels> <images>` re-applies the corrections to every session, reusing the run's template and registrations; the original run's outputs move to `pre_qa/`, and a later re-apply replaces the previous re-apply's outputs. A full run refuses a folder that has been through QA; give it a new `-o`. A full run also refuses a folder that holds a finished run unless given `--overwrite`, which first deletes that run's outputs.
 - `jacobian/` (Jacobian and log-Jacobian images), `shape/` (descriptors and SST meshes) and `stats/` (`volumes.csv`, `longitudinal.csv`, `shape.csv`, `asymmetry.csv`).
+  `sst_volume_mm3` is the template's label volume in template space; `seg_volume_mm3` and `jac_volume_mm3` are in each
+  session's native space. `jac_pct_change` is change from the first session; `logjac_pct_vs_template` is size against
+  the template, not change.
 - `qc/` (montages, QC images and labels, and `flags.json` with provisional checks of the run) and `intermediate/` (working files, including the SST-to-session registrations).
 
 ## Tests

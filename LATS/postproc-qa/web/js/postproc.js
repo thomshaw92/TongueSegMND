@@ -21,7 +21,7 @@ export function erode6(m, dims) {
   return out;
 }
 
-export function majorCC(mask, dims, frac = 0.25, minSize = 0) {
+export function majorCC(mask, dims, frac = 0.25, minSize = 0, one = false) {
   const [nx, ny, nz] = dims, sx = ny * nz, sy = nz, N = mask.length;
   const seen = new Uint8Array(N), q = new Int32Array(N), comps = [];
   let big = 0;
@@ -41,7 +41,7 @@ export function majorCC(mask, dims, frac = 0.25, minSize = 0) {
     big = Math.max(big, tail);
   }
   const out = new Uint8Array(N), keep = Math.max(frac * big, minSize);
-  for (const c of comps) if (c.length >= keep) for (const i of c) out[i] = 1;
+  for (const c of comps) if (c.length >= keep) { for (const i of c) out[i] = 1; if (one) break; }
   return out;
 }
 
@@ -299,19 +299,10 @@ export function followDorsum(pre, post, dims) {
   return out;
 }
 
-// Smooths the outline and the muscle boundaries.
+// Smooths the outline by removal only: tongue where the blurred outline is under half goes; the rest keeps its label.
 export function smoothLabels(labels, dims, zooms, sigmaMm = 1.0) {
-  const s = zooms.map(z => sigmaMm / z);
-  const outline = gaussianBlur(Uint8Array.from(labels, v => (v > 0 ? 1 : 0)), dims, s);
-  const blurred = LABELS.map(k => gaussianBlur(Uint8Array.from(labels, v => (v === k ? 1 : 0)), dims, s));
-  const out = new Int32Array(labels.length);
-  for (let i = 0; i < labels.length; i++) {
-    if (outline[i] < 0.5) continue;
-    let best = 0, bv = -Infinity;
-    for (let j = 0; j < LABELS.length; j++) if (blurred[j][i] > bv) { bv = blurred[j][i]; best = LABELS[j]; }
-    out[i] = best;
-  }
-  return out;
+  const outline = gaussianBlur(Uint8Array.from(labels, v => (v > 0 ? 1 : 0)), dims, zooms.map(z => sigmaMm / z));
+  return Int32Array.from(labels, (v, i) => (outline[i] >= 0.5 ? v : 0));
 }
 
 // Intensity band of one muscle: median +- k robust SD of its interior (2+ voxels deep).
@@ -339,7 +330,7 @@ export function orderInflong(labels, dims) {
 }
 
 export function largestPiece(labels, dims) {
-  const keep = majorCC(Uint8Array.from(labels, v => (v > 0 ? 1 : 0)), dims, 1.0);
+  const keep = majorCC(Uint8Array.from(labels, v => (v > 0 ? 1 : 0)), dims, 1.0, 0, true);
   return Int32Array.from(labels, (v, i) => (keep[i] ? v : 0));
 }
 

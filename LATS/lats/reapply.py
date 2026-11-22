@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
+import sys
 from pathlib import Path
 
 import nibabel as nib
@@ -19,6 +21,7 @@ DERIVED = (stats_dir, labels_dir, lateral_labels_dir, jacobian_dir, shape_dir, q
            lambda out: sst_dir(out) / "midline.json", lambda out: sst_dir(out) / "sst_seg_lateralised.nii.gz",
            lambda out: intermediate_dir(out) / "labels_mapped", lambda out: intermediate_dir(out) / "labels_lateral_mapped",
            manifest_path)                      # last: pre_qa/lats_run.json marks the original outputs as fully moved
+BANDS = re.compile(r"bands_(ap|si)(\d+)\.csv")
 
 
 def reuse_files(config: LatsConfig) -> dict:
@@ -67,21 +70,34 @@ def prepare_reapply(config: LatsConfig) -> dict:
     if tpl.shape[:3] != qa.shape[:3] or not np.allclose(tpl.affine, qa.affine, atol=1e-3):
         raise ValueError(f"{config.qa_labels.name} is not on this run's template grid")
     side = qa_sidecar(config)
-    if side.is_file():
-        r = json.loads(side.read_text())
-        if (r.get("status"), r.get("decision")) != ("done", "include"):
-            raise ValueError(f"{side.name} is not a finished include (status {r.get('status')}, decision {r.get('decision')})")
+    if not side.is_file():
+        raise ValueError(f"{config.qa_labels.name} has no QA record ({side.name}); include it in the QA app first")
+    r = json.loads(side.read_text())
+    if (r.get("status"), r.get("decision")) != ("done", "include"):
+        raise ValueError(f"{side.name} is not a finished include (status {r.get('status')}, decision {r.get('decision')})")
+    if not r.get("template_sha256"):
+        print(f"note: {side.name} has no template_sha256 (an older QA app); the template is not checked", file=sys.stderr)
+    elif r["template_sha256"] != _sha256(files["template"]):
+        raise ValueError(f"{config.qa_labels.name} was drawn on a different template: {files['template']} changed since "
+                         "the QA; open the QA app to check this template again")
     out = config.output_prefix
     pre = out / "pre_qa"
     run = pre / "lats_run.json" if (pre / "lats_run.json").is_file() else manifest_path(out)
     if not run.is_file():
         raise FileNotFoundError(f"--qa-labels needs the run's {run.name} in -o")
-    before = [Path(t["image"]).name for t in json.loads(run.read_text())["timepoints"]]
-    now = [Path(tp.image).name for tp in config.timepoints]
+    rec = json.loads(run.read_text())
+    differ = [f"{k} {rec[k]} vs {getattr(config, k)}" for k in ("reg_transform", "autofix", "shape")
+              if k in rec and rec[k] != getattr(config, k)]
+    if differ:
+        raise ValueError("re-apply with the original run's settings; these differ: " + ", ".join(differ))
+    before = [str(Path(t["image"]).resolve()) for t in rec["timepoints"]]
+    now = [str(Path(tp.image).resolve()) for tp in config.timepoints]
     if before != now:
         raise ValueError(f"the sessions differ from the original run: {before} vs {now}")
     (out / "qa_applied.json").unlink(missing_ok=True)
     shutil.rmtree(nipype_base_dir(out), ignore_errors=True)
+    bands = sorted({m.groups() for d in (stats_dir(out), pre / "stats") for p in d.glob("bands_*.csv")
+                    if (m := BANDS.fullmatch(p.name))})
     first = not (pre / "lats_run.json").is_file()
     pre.mkdir(exist_ok=True)
     for p in (f(out) for f in DERIVED):
@@ -91,16 +107,24 @@ def prepare_reapply(config: LatsConfig) -> dict:
             shutil.move(str(p), str(pre / p.name))
         else:
             shutil.rmtree(p) if p.is_dir() else p.unlink()
-    return hashes
+    return {**hashes, "bands": bands}
 
 
-def write_applied(config: LatsConfig, hashes: dict) -> None:
-    """Marks the run as re-applied with the QA labels it read; fails if they or their record changed during the run."""
-    if qa_hashes(config) != hashes:
+def write_applied(config: LatsConfig, read: dict) -> None:
+    """Marks the run as re-applied with the QA labels it read (fails if they or their record changed during the run),
+    then recomputes the band profiles the run had, with the settings in their file names."""
+    hashes = qa_hashes(config)
+    if hashes != {k: read[k] for k in hashes}:
         raise ValueError(f"{config.qa_labels.name} or its record changed during the run; run --qa-labels again")
-    (config.output_prefix / "qa_applied.json").write_text(json.dumps({
+    out = config.output_prefix
+    (out / "qa_applied.json").write_text(json.dumps({
         "qa_labels": str(config.qa_labels), **hashes, "midline_from": qa_midline(config) or None,
     }, indent=2) + "\n")
+    from .bands import main as bands
+    failed = [f"bands_{a}{n}.csv" for a, n in read.get("bands", []) if bands([str(out), "--axis", a, "-n", n])]
+    if failed:
+        raise ValueError(f"re-applied, but {', '.join(failed)} could not be recomputed (error above); fix it, then run "
+                         f"python -m lats.bands {out} with that file's --axis and -n")
 
 
 def build_reuse(config: LatsConfig) -> pe.Node:

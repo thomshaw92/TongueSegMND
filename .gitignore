@@ -6,3 +6,15 @@ __pycache__/
 /results/
 /Projects/
 output/
+*_nipype/
+slurm-*.out
+*.sif
+
+# imaging data (LATS/.gitignore keeps the atlas prior assets)
+*.nii
+*.nii.gz
+
+# R session files
+.Rhistory
+.RData
+.Rproj.user/

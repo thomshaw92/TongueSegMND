@@ -19,7 +19,7 @@ const runs = {
   'derivatives/lats/cross-sectional/sub-03_ses-01/qa_applied.json': { sha256: 'L3', sidecar_sha256: 'S3' },
 };
 const QA3 = 'derivatives/lats-qa/sub-03/ses-01/anat/sub-03_ses-01_space-sst_desc-qa_dseg';
-const sha = async (p) => ({ [QA3 + '.nii.gz']: 'L3', [QA3 + '.json']: 'S3' })[p.join('/')] || null;
+const sha = async (p) => ({ [QA3 + '.nii.gz']: 'L3', [QA3 + '.json']: 'S3', 'derivatives/lats/cross-sectional/sub-03_ses-01/labels/tp00.nii.gz': 'T3' })[p.join('/')] || null;
 const list = async (p) => (tree[p.join('/')] || []).map(n => ({ name: n.replace(/\/$/, ''), kind: n.endsWith('/') ? 'directory' : 'file' }));
 const readJson = async (p) => runs[p.join('/')] || null;
 
@@ -50,6 +50,8 @@ test('discover finds templates and sessions, skips incomplete runs', async () =>
   assert.strictEqual(s.labels, 'sub-01_ses-2_desc-qa_dseg.nii.gz');
   assert.deepStrictEqual(items[3].qaFolder, ['derivatives', 'lats-qa', 'sub-03', 'ses-01', 'anat']);
   assert.deepStrictEqual([s.applied, items[4].applied, items[4].appliedSha], [false, true, 'L3 S3']);
+  assert.deepStrictEqual([items[1].labelsIn.at(-1), s.labelsInSha, items[4].labelsInSha], ['tp00.nii.gz', null, 'T3'], 'hash of the session labels LATS wrote');
+  assert.ok(Q.TSV_COLUMNS.includes('applied_sha256') && Q.TSV_COLUMNS.includes('labels_in_sha256'));
   const edited = await Q.discover(list, readJson, async (p) => (p.at(-1).endsWith('.json') ? 'S3' : 'L3 edited'));
   assert.deepStrictEqual([edited[4].applied, edited[4].appliedSha], [false, null], 'labels changed since LATS re-applied them');
   assert.deepStrictEqual(t.sessions.map(x => x.id), ['sub-01_ses-01', 'sub-01_ses-2'], 'the template knows its sessions');
@@ -84,4 +86,13 @@ test('records, tsv and resume', async () => {
   assert.strictEqual(Q.nextToDo(items, recs, 4), 1);
   const all = Object.fromEntries(items.map(i => [i.pass + ':' + i.id, { status: 'done' }]));
   assert.strictEqual(Q.nextToDo(items, all), -1);
+});
+
+test('a template is reopened when LATS rewrites its image or starting labels', async () => {
+  const hashed = async (p) => (p.at(-2) === 'sst' ? `H:${p.at(-1)}` : sha(p));
+  const t = (await Q.discover(list, readJson, hashed))[0];
+  assert.deepStrictEqual([t.templateSha, t.labelsInSha], ['H:T_template0.nii.gz', 'H:sst_seg_refined.nii.gz'], 'the files re-apply hashes');
+  const r = { status: 'done', template_sha256: t.templateSha, labels_in_sha256: t.labelsInSha };
+  assert.deepStrictEqual([Q.stale(t, r), Q.stale(t, { status: 'done' })], [false, false], 'records without hashes stay done');
+  assert.ok(Q.stale(t, { ...r, template_sha256: 'old' }) && Q.stale(t, { ...r, status: 'in progress', labels_in_sha256: 'old' }));
 });

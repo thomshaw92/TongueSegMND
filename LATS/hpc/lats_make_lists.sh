@@ -128,12 +128,18 @@ qa_labels() {
   if [ "$id" = "$sub" ]; then echo "$qd/$sub/anat/${sub}_space-sst_desc-qa_dseg.nii.gz"
   else echo "$qd/$sub/${id#*_}/anat/${id}_space-sst_desc-qa_dseg.nii.gz"; fi
 }
-qa_included() { local j=${1%.nii.gz}.json; [ ! -f "$j" ] || { grep -q '"status": "done"' "$j" && grep -q '"decision": "include"' "$j"; }; }
+qa_included() { local j=${1%.nii.gz}.json; [ -f "$j" ] && grep -q '"status": "done"' "$j" && grep -q '"decision": "include"' "$j"; }
 qa_applied() {
   local j=${2%.nii.gz}.json
   grep -q "\"sha256\": \"$(sha256 "$2")\"" "$1/qa_applied.json" 2>/dev/null || return 1
   if [ -f "$j" ]; then grep -q "\"sidecar_sha256\": \"$(sha256 "$j")\"" "$1/qa_applied.json"
   else grep -q '"sidecar_sha256": null' "$1/qa_applied.json"; fi
+}
+
+same_inputs() {
+  local d=$1
+  shift
+  [ ! -f "$d/inputs.txt" ] || [ "$(cat "$d/inputs.txt")" = "$(printf '%s\n' "$@")" ] || { echo "sessions changed, rerun with --overwrite: $d" >&2; return 1; }
 }
 
 emit() {
@@ -146,11 +152,11 @@ emit() {
       n_noqa=$((n_noqa + 1))
       return 1
     fi
-    if [ "$skip_done" = 1 ] && qa_applied "$dir" "$q" && [ -s "$dir/stats/volumes.csv" ]; then
+    if [ "$skip_done" = 1 ] && qa_applied "$dir" "$q" && [ -s "$dir/stats/volumes.csv" ] && same_inputs "$dir" "$@"; then
       n_done=$((n_done + 1))
       return 1
     fi
-  elif [ "$skip_done" = 1 ] && [ -s "$dir/stats/volumes.csv" ]; then
+  elif [ "$skip_done" = 1 ] && [ -s "$dir/stats/volumes.csv" ] && same_inputs "$dir" "$@"; then
     n_done=$((n_done + 1))
     return 1
   fi

@@ -7,18 +7,20 @@ from pathlib import Path
 import pytest
 
 HPC = Path(__file__).resolve().parents[1] / "hpc"
-BASH = shutil.which("bash")
 
 
-def _bash_ok():
-    if not BASH:
-        return False
-    v = subprocess.run([BASH, "-c", "echo ${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"],
+def _bash_ok(b):
+    v = subprocess.run([b, "-c", "echo ${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"],
                        capture_output=True, text=True).stdout.split()
     return (int(v[0]), int(v[1])) >= (4, 4)
 
 
-pytestmark = pytest.mark.skipif(not _bash_ok(), reason="needs bash 4.4 or newer")
+BASH = next((b for b in (shutil.which("bash"), "/opt/homebrew/bin/bash", "/usr/local/bin/bash")
+             if b and Path(b).is_file() and _bash_ok(b)), None)
+if not BASH:
+    if os.environ.get("LATS_REQUIRE_ANTS") == "1":
+        pytest.fail("needs bash 4.4 or newer (LATS_REQUIRE_ANTS=1)", pytrace=False)
+    pytest.skip("needs bash 4.4 or newer", allow_module_level=True)
 
 SBATCH = """#!/usr/bin/env bash
 printf '%s\\n' "$@" > "$STUB_LOG"
@@ -174,8 +176,8 @@ def test_submit_and_task(bids, env, tmp_path):
     row = _rows(frozen)[1]
     call = Path(env["STUB_LOG"]).read_text().splitlines()
     binds = call[3].split(",")
-    assert call[:3] == ["run", "--cleanenv", "--bind"] and binds[0] == row[2]
-    assert sorted(binds[1:]) == sorted({f"{Path(x).parent}:{Path(x).parent}:ro" for x in row[3:]})
+    assert call[:3] == ["run", "--cleanenv", "--bind"] and binds[-1] == str(Path(row[2]).parent)
+    assert sorted(binds[:-1]) == sorted({f"{Path(x).parent}:{Path(x).parent}:ro" for x in row[3:]})
     assert call[4:] == [str(sif), "-o", row[2], "-j", "4", *lats, *row[3:]]
     assert "done:" in r.stdout
 
@@ -191,6 +193,8 @@ def test_qa_mode_lists_submits_and_reapplies(bids, env, tmp_path):
     f.parent.mkdir(parents=True)
     f.write_bytes(b"labels")
     record = lambda status, decision: side.write_text(f'{{\n  "status": "{status}",\n  "decision": "{decision}"\n}}\n')
+    _run("lats_make_lists.sh", "-b", bids, "-o", "q0", "--qa", qa, env=env, cwd=tmp_path)
+    assert _rows(tmp_path / "q0/longitudinal.tsv") == [], "labels without a record are not re-applied"
     record("in progress", "null")
     _run("lats_make_lists.sh", "-b", bids, "-o", "q0", "--qa", qa, env=env, cwd=tmp_path)
     assert _rows(tmp_path / "q0/longitudinal.tsv") == [], "an unfinished record is not re-applied"
@@ -237,3 +241,55 @@ def test_qa_mode_lists_submits_and_reapplies(bids, env, tmp_path):
     assert r.returncode == 1 and "QA labels applied: no" in r.stderr
     r = task()
     assert r.returncode == 0 and Path(env["STUB_LOG"]).exists()
+    side.unlink()
+    assert "no included QA labels" in task().stdout
+
+
+def test_task_binds_symlink_targets(env, tmp_path):
+    raw = tmp_path / "raw"
+    for i in (1, 2):
+        _touch(raw / f"visit{i}" / "T1.nii.gz")
+        (raw / f"visit{i}" / "T1w.nii.gz").symlink_to("T1.nii.gz")
+        (tmp_path / f"store{i}").symlink_to(raw / f"visit{i}")
+        link = tmp_path / f"bids/sub-01/ses-0{i}/anat/sub-01_ses-0{i}_T1w.nii.gz"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(Path("../../../..") / f"store{i}" / "T1w.nii.gz")
+    _run("lats_make_lists.sh", "-b", tmp_path / "bids", "-o", "lists", env=env, cwd=tmp_path)
+    sif = tmp_path / "lats.sif"
+    sif.write_text("")
+    _run("lats_task.sh", "lists/longitudinal.tsv", sif, "-M", "T1w", env=env, cwd=tmp_path,
+         extra_env={"SLURM_ARRAY_TASK_ID": "1", "STUB_MODE": "ok"})
+    binds = Path(env["STUB_LOG"]).read_text().splitlines()[3].split(",")
+    args = Path(env["STUB_LOG"]).read_text().splitlines()
+    for i in (1, 2):
+        d = (raw / f"visit{i}").resolve()
+        assert f"{d}:{d}:ro" in binds and str(d / "T1.nii.gz") in args
+    assert not any("bids/sub-01" in a for a in args)
+
+
+def test_task_checks_sessions(bids, env, tmp_path):
+    _run("lats_make_lists.sh", "-b", bids, "-o", "lists", env=env, cwd=tmp_path)
+    sif = tmp_path / "lats.sif"
+    sif.write_text("")
+
+    def task(*a, ok=True):
+        return _run("lats_task.sh", "lists/longitudinal.tsv", sif, "-M", "T1w", *a, env=env, cwd=tmp_path,
+                    extra_env={"SLURM_ARRAY_TASK_ID": "1", "STUB_MODE": "ok"}, ok=ok)
+
+    task()
+    row = _rows(tmp_path / "lists/longitudinal.tsv")[0]
+    out = Path(row[2])
+    assert (out / "inputs.txt").read_text().splitlines() == row[3:]
+    assert "already done, skipping" in task().stdout
+    (out / "inputs.txt").unlink()
+    r = task()
+    assert "no inputs.txt" in r.stdout and "already done, skipping" in r.stdout
+    _touch(bids / "sub-01/ses-03/anat/sub-01_ses-03_T1w.nii.gz")
+    (out / "inputs.txt").write_text("\n".join(row[3:]) + "\n")
+    r = _run("lats_make_lists.sh", "-b", bids, "-o", "lists", "--skip-done", env=env, cwd=tmp_path)
+    assert "sessions changed" in r.stderr
+    assert len(_rows(tmp_path / "lists/longitudinal.tsv")[0]) == 6
+    r = task(ok=False)
+    assert r.returncode == 1 and "sessions changed, rerun with --overwrite" in r.stderr
+    task("--overwrite")
+    assert len((out / "inputs.txt").read_text().splitlines()) == 3

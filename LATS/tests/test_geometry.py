@@ -42,6 +42,13 @@ def test_sphere_sphericity_is_one():
     assert abs(g.sphericity(vol, area) - 1.0) < 0.02
 
 
+def test_sphere_area_does_not_depend_on_voxel_size():
+    r = 10.0
+    fine = g.surface_area_mm2(_ellipsoid((48, 48, 48), (r, r, r), (0.5, 0.5, 0.5)), (0.5, 0.5, 0.5))
+    coarse = g.surface_area_mm2(_ellipsoid((24, 24, 24), (r, r, r)), (1.0, 1.0, 1.0))
+    assert abs(fine - coarse) / coarse < 0.03, (fine, coarse)
+
+
 def test_sphericity_of_cube_is_known():
     # A cube's sphericity is pi^(1/3) (6)^(2/3) / 6 = 0.8060
     side = 30.0

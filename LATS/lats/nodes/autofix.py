@@ -123,12 +123,10 @@ def dark_cut(lab, image, k=3.0):
     return np.where(dark & ndi.binary_propagation(~fg, FACE, mask=dark | ~fg), 0, lab).astype(lab.dtype)
 
 
-def smooth(lab, zooms, labels=LABELS):
-    """Smooths the outline and the muscle boundaries."""
-    s = [1.0 / z for z in zooms]
-    keep = ndi.gaussian_filter((lab > 0).astype(np.float32), s) >= 0.5
-    w = np.stack([ndi.gaussian_filter((lab == k).astype(np.float32), s) for k in labels], -1)
-    return np.where(keep, np.array(labels, lab.dtype)[w.argmax(-1)], 0).astype(lab.dtype)
+def smooth(lab, zooms):
+    """Smooths the outline by removal only: tongue where the outline blurred by 1 mm is under half goes; the rest keeps its label."""
+    keep = ndi.gaussian_filter((lab > 0).astype(np.float32), [1.0 / z for z in zooms]) >= 0.5
+    return np.where(keep & (lab > 0), lab, 0).astype(lab.dtype)
 
 
 def drop_pieces(lab, zooms, labels=LABELS):
@@ -268,19 +266,19 @@ def _autofix(sst_labels, sst_image, output_dir, sl_layers=2, il_layers=3, k=2.0,
     hdr.set_data_dtype(np.uint8)
     path = Path(output_dir) / "sst_seg_autofix.nii.gz"
     nib.save(nib.Nifti1Image(apply_orientation(out, ornt_transform(ras, own)).astype(np.uint8), li.affine, hdr), str(path))
-    settings = {"sl_trim_layers": sl_layers, "il_trim_layers": il_layers, "trim_sd": k, "smooth_mm": 1.0, "prob_cut": prob_cut, "dark_sd": dark_sd, "side_shave": shave}
+    settings = {"sl_trim_layers": sl_layers, "il_trim_layers": il_layers, "trim_sd": k, "smooth_mm": 1.0, "smooth": "outline only", "prob_cut": prob_cut, "dark_sd": dark_sd, "side_shave": shave}
     (Path(output_dir) / "autofix.json").write_text(json.dumps({"settings": settings, "changed": changed}, indent=2) + "\n")
     return str(path)
 
 
 def _fix_session(labels, lateral, timepoint_idx, labels_dir, lateral_dir):
-    """Smooths one session's mapped labels, drops stray pieces and keeps one tongue."""
+    """Drops stray pieces from one session's mapped labels and keeps one tongue (no smoothing)."""
     from pathlib import Path
 
     import nibabel as nib
     import numpy as np
 
-    from lats.nodes.autofix import drop_pieces, largest_piece, smooth
+    from lats.nodes.autofix import drop_pieces, largest_piece
 
     src = nib.load(labels)
     lab = np.rint(np.asanyarray(src.dataobj)).astype(np.int16)
@@ -289,7 +287,7 @@ def _fix_session(labels, lateral, timepoint_idx, labels_dir, lateral_dir):
         idx = np.argwhere(lab > 0)
         box = tuple(slice(a, b) for a, b in zip(np.maximum(idx.min(0) - 8, 0), np.minimum(idx.max(0) + 9, lab.shape)))
         z, classes = src.header.get_zooms()[:3], [int(v) for v in np.unique(lab[box]) if v > 0]
-        out[box] = largest_piece(drop_pieces(smooth(lab[box], z, labels=classes), z, labels=classes))
+        out[box] = largest_piece(drop_pieces(lab[box], z, labels=classes))
     hdr = src.header.copy()
     hdr.set_data_dtype(np.uint8)
 

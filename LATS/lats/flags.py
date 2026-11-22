@@ -10,10 +10,12 @@ import numpy as np
 
 from .config import LatsConfig
 from .nodes.autofix import GENIO, INFLONG, SUPLONG
-from .utils.paths import qc_dir, sst_dir, stats_dir
+from .utils.geometry import ants_affine_ras
+from .utils.paths import intermediate_dir, qc_dir, reg_dir, sst_dir, stats_dir
 
 LIMITS = {"prior_removed_pct": 8.0, "cap_coverage_pct": 90.0, "il_side_ratio": 0.5, "gg_offset_mm": 3.0,
-          "unpaired_pct": 3.0, "tongue_change_pct": 10.0, "seg_jac_pct_diff": 5.0}
+          "unpaired_pct": 3.0, "tongue_change_pct": 10.0, "seg_jac_pct_diff": 5.0,
+          "tongue_in_scan": 0.99}
 
 
 def template_labels(config: LatsConfig) -> Path | None:
@@ -54,6 +56,15 @@ def unpaired_pct(lab, affine, plane, zooms, mm=3.0):
     return round(100.0 * float((fg & far).sum()) / max(int(fg.sum()), 1), 2)
 
 
+def tongue_in_scan(lab, affine, reg_affine, native_affine, image) -> float:
+    """Share of the template tongue that the SST-to-crop and template-to-native affines place inside a session's scan."""
+    scan = nib.load(str(image))
+    m = np.linalg.inv(scan.affine) @ ants_affine_ras(str(native_affine)) @ ants_affine_ras(str(reg_affine)) @ affine
+    v = np.argwhere(lab > 0) @ m[:3, :3].T + m[:3, 3]
+    inside = np.all((v > -0.5) & (v < np.array(scan.shape[:3]) - 0.5), axis=1)
+    return round(float(inside.sum()) / max(inside.size, 1), 4)
+
+
 def _rows(path: Path):
     return list(csv.DictReader(open(path))) if path.is_file() else []
 
@@ -86,16 +97,25 @@ def write_flags(config: LatsConfig) -> dict:
                                    ("il_sides", values["il_side_ratio"] < LIMITS["il_side_ratio"]),
                                    ("gg_offset", values["gg_offset_mm"] is not None
                                     and abs(values["gg_offset_mm"]) > LIMITS["gg_offset_mm"])) if bad]
+        flags += [f"label_missing_{i}" for i in range(1, 5) if not (lab == i).any()]
+        for tp in config.timepoints:
+            tag = tp.subject_id
+            reg = reg_dir(out) / f"{tag}_0GenericAffine.mat"
+            native = intermediate_dir(out) / "prep_crop" / tag / "native2template_0GenericAffine.mat"
+            if reg.is_file() and native.is_file():
+                values[f"tongue_in_scan_{tag}"] = tongue_in_scan(lab, img.affine, reg, native, tp.image)
+                if values[f"tongue_in_scan_{tag}"] < LIMITS["tongue_in_scan"]:
+                    flags.append(f"tongue_outside_scan_{tag}")
     vols = {int(r["timepoint"]): r for r in _rows(stats_dir(out) / "volumes.csv") if r["label_id"] == "0"}
     for r in _rows(stats_dir(out) / "longitudinal.csv"):
         tp = int(r["timepoint"])
-        if r["label_id"] != "0" or tp == 0 or not r["jac_pct_change"]:
+        if r["label_id"] != "0" or not r["jac_pct_change"]:
             continue
         s = {"timepoint": tp, "tongue_change_pct": round(float(r["jac_pct_change"]), 2)}
         diff = vols.get(tp, {}).get("seg_jac_pct_diff")
         s["seg_jac_pct_diff"] = round(float(diff), 2) if diff else None
         sessions.append(s)
-        if abs(s["tongue_change_pct"]) > LIMITS["tongue_change_pct"]:
+        if tp and abs(s["tongue_change_pct"]) > LIMITS["tongue_change_pct"]:
             flags.append(f"tongue_change_tp{tp:02d}")
         if s["seg_jac_pct_diff"] is not None and abs(s["seg_jac_pct_diff"]) > LIMITS["seg_jac_pct_diff"]:
             flags.append(f"seg_jac_tp{tp:02d}")

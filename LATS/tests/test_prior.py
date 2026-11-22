@@ -179,6 +179,8 @@ def test_probs_exact_zeros_do_not_nan():
 
 
 def test_prior_probs_never_falls_back_silently(tmp_path):
+    import json
+
     import nibabel as nib
     import pytest
 
@@ -189,8 +191,12 @@ def test_prior_probs_never_falls_back_silently(tmp_path):
     files = [str(tmp_path / f"prior_{fid}.nii.gz") for fid in (1, 2)]
     for k, f in enumerate(files):
         nib.save(nib.Nifti1Image(priors[..., k], np.eye(4)), f)
-    with pytest.raises(Exception):
+    probs = _probs_from_labels(dl)
+    for name, arr in (("probs", probs), ("no_bg", probs[..., 1:])):
+        nib.save(nib.Nifti1Image(arr, np.eye(4)), str(tmp_path / f"{name}.nii.gz"))
+    with pytest.raises(ValueError, match="incompatible"):
         _refine_segmentation(seg, files, [1, 2], 0.5, 0.05, 1.0, 0.0, str(tmp_path / "out"),
-                             dl_probs="", use_probs=True)
-    _refine_segmentation(seg, files, [1, 2], 0.5, 0.05, 1.0, 0.0, str(tmp_path / "out"),
-                         dl_probs="", use_probs=False)
+                             dl_probs=str(tmp_path / "no_bg.nii.gz"), use_probs=True)
+    _, report = _refine_segmentation(seg, files, [1, 2], 0.5, 0.05, 1.0, 0.0, str(tmp_path / "out"),
+                                     dl_probs=str(tmp_path / "probs.nii.gz"), use_probs=True)
+    assert json.loads(open(report).read())["likelihood_source"] == "dl_probs"

@@ -22,7 +22,7 @@ export const TSV_COLUMNS = ['pass', 'item', 'sub', 'ses', 'status', 'decision', 
   'mri_quality', 'mri_disposition', 'seg_quality_final', 'seg_disposition', 'options_changed',
   'touched_up', 'asymmetry_pct', 'midline_mode', 'midline_shift_mm', 'midline_yaw_deg', 'midline_roll_deg',
   'cap_coverage_pct', 'il_side_ratio', 'gg_offset_mm', 'shape_flags',
-  'prior_removed_pct', 'labels', 'rater', 'updated', 'notes'];
+  'prior_removed_pct', 'labels', 'applied_sha256', 'labels_in_sha256', 'rater', 'updated', 'notes'];
 
 // Share of the network's tongue the atlas prior removed (LATS sst/prior_refine.json); the threshold is provisional.
 export const PRIOR_FLAG_PCT = 8;
@@ -67,6 +67,7 @@ export async function discover(list, readJson, sha256) {
         labelsIn: [...base, 'sst', seg],
         midline: pre.includes('midline.json') ? [...base, 'pre_qa', 'midline.json'] : sst.includes('midline.json') ? [...base, 'sst', 'midline.json'] : null,
         qaFolder, labels, sidecar: sidecarName(labels), sessions: [] };
+      template.templateSha = await sha256(template.image); template.labelsInSha = await sha256(template.labelsIn);
       items.push(template);
       const runInfo = await readJson([...base, 'lats_run.json']);
       // Sessions open only while qa_applied.json matches the QA labels and record on disk.
@@ -80,9 +81,10 @@ export async function discover(list, readJson, sha256) {
         if (!tses) continue;
         const single = kind === 'cross-sectional';
         const sLabels = labelsName(imageName, single ? 'qasingle' : 'qa');
+        const labelsIn = [...base, 'labels', `tp${String(tp.index).padStart(2, '0')}.nii.gz`];
         const session = { pass: 'session', id: `${sub}_${tses}${single ? '_single' : ''}`, sub, ses: tses, image: [sub, tses, 'anat', imageName],
-          labelsIn: [...base, 'labels', `tp${String(tp.index).padStart(2, '0')}.nii.gz`], midline: null, prior, flags,
-          qaFolder: [...QA_DIR, sub, tses, 'anat'], labels: sLabels, sidecar: sidecarName(sLabels), applied, appliedSha };
+          labelsIn, midline: null, prior, flags, qaFolder: [...QA_DIR, sub, tses, 'anat'], labels: sLabels, sidecar: sidecarName(sLabels),
+          applied, appliedSha, labelsInSha: applied ? await sha256(labelsIn) : null };
         items.push(session);
         template.sessions.push(session);
       }
@@ -95,7 +97,13 @@ export function newRecord(item) {
   return { pass: item.pass, item: item.id, sub: item.sub, ses: item.ses, image: item.image.join('/'),
     labels_in: item.labelsIn.join('/'), status: 'to do', decision: null, exclude_reason: null,
     mri_quality: null, seg_quality_final: null, options_changed: null, touched_up: false,
-    steps: null, midline: null, asymmetry_pct: null, labels: null, applied_sha256: null, notes: '', rater: null, updated: null, history: [] };
+    steps: null, midline: null, asymmetry_pct: null, labels: null, applied_sha256: null, labels_in_sha256: null, template_sha256: null,
+    notes: '', rater: null, updated: null, history: [] };
+}
+
+export function stale(item, r) {
+  if (item.pass === 'template') return (!!r.template_sha256 && r.template_sha256 !== item.templateSha) || (!!r.labels_in_sha256 && r.labels_in_sha256 !== item.labelsInSha);
+  return item.applied && ((!!r.applied_sha256 && r.applied_sha256 !== item.appliedSha) || (r.status === 'done' && !!r.labels_in_sha256 && r.labels_in_sha256 !== item.labelsInSha));
 }
 
 export function touch(record, rater, action, now = new Date()) {

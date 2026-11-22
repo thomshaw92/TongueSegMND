@@ -149,7 +149,7 @@ def _aggregate(
     long_fields = [
         "timepoint", "subject_id", "label_id", "label",
         "seg_volume_mm3", "jac_volume_mm3", "jac_pct_change",
-        "mean_logjac", "logjac_pct_change",
+        "mean_logjac", "logjac_pct_vs_template",
     ]
     baseline_jac = {r["label_id"]: float(r["jac_volume_mm3"])
                     for r in records if r["timepoint"] == 0 and r["jac_volume_mm3"]}
@@ -161,7 +161,7 @@ def _aggregate(
         b_jac = baseline_jac.get(lid)
         jac_pct = (100.0 * (jac_v - b_jac) / b_jac
                    if (jac_v is not None and b_jac) else None)
-        # exp(mean log J) - 1: volume change relative to the SST, not tp00.
+        # exp(mean log J) - 1: size against the SST, including log|det A_i|; not change from tp00.
         log_pct = (100.0 * (np.exp(float(r["mean_logjac"])) - 1.0)
                    if r["mean_logjac"] else None)
         long_records.append({
@@ -173,7 +173,7 @@ def _aggregate(
             "jac_volume_mm3": r["jac_volume_mm3"],
             "jac_pct_change": f"{jac_pct:.4f}" if jac_pct is not None else "",
             "mean_logjac": r["mean_logjac"],
-            "logjac_pct_change": f"{log_pct:.4f}" if log_pct is not None else "",
+            "logjac_pct_vs_template": f"{log_pct:.4f}" if log_pct is not None else "",
         })
 
     with open(long_path, "w", newline="") as f:

@@ -8,7 +8,7 @@ import pytest
 
 from lats.config import LatsConfig, Timepoint
 from lats.flags import template_labels, write_flags
-from lats.nodes.autofix import _autofix, _fix_session, autofix, clip_suplong, dark_cut, drop_pieces, genio_rules, shave_side, largest_piece, order_inflong, sl_cap, smooth
+from lats.nodes.autofix import INFLONG, VERTICAL, _autofix, _fix_session, autofix, clip_suplong, dark_cut, drop_pieces, genio_rules, shave_side, largest_piece, order_inflong, sl_cap, smooth
 
 
 def tongue():
@@ -93,7 +93,8 @@ def test_node_works_in_any_voxel_order(tmp_path, monkeypatch):
         nib.save(nib.Nifti1Image(flip(lab).astype(np.uint8), aff), str(d / "l.nii.gz"))
         nib.save(nib.Nifti1Image(flip(img).astype(np.float32), aff), str(d / "i.nii.gz"))
         outs.append(back(np.asanyarray(nib.load(_autofix(str(d / "l.nii.gz"), str(d / "i.nii.gz"), str(d))).dataobj)))
-        assert json.loads((d / "autofix.json").read_text())["changed"]["pieces"] > 0
+        r = json.loads((d / "autofix.json").read_text())
+        assert r["changed"]["genio"] > 0 and r["settings"]["smooth"] == "outline only"
     assert (outs[0] == outs[1]).all()
 
 
@@ -106,10 +107,10 @@ def test_flags(tmp_path):
     lab = tongue()
     lab[5:8, 6:12, 5:9] = 1
     nib.save(nib.Nifti1Image(lab.astype(np.uint8), np.eye(4)), str(sst / "sst_seg_autofix.nii.gz"))
-    (stats / "volumes.csv").write_text("timepoint,label_id,seg_jac_pct_diff\n0,0,\n1,0,1.5\n")
+    (stats / "volumes.csv").write_text("timepoint,label_id,seg_jac_pct_diff\n0,0,6.0\n1,0,1.5\n")
     (stats / "longitudinal.csv").write_text("timepoint,label_id,jac_pct_change\n0,0,0.0\n1,0,12.0\n")
     r = write_flags(cfg)
-    assert r["flags"] == ["prior_removed", "il_sides", "tongue_change_tp01"]
+    assert r["flags"] == ["prior_removed", "il_sides", "seg_jac_tp00", "tongue_change_tp01"]
     assert r["values"]["cap_coverage_pct"] == 100.0 and r["values"]["crop_edge_voxels"] == 0
     assert json.loads((cfg.output_prefix / "qc/flags.json").read_text())["flags"] == r["flags"]
     qa = LatsConfig(output_prefix=cfg.output_prefix, timepoints=cfg.timepoints, prior_refine=True, qa_labels=sst / "sst_seg_autofix.nii.gz")
@@ -134,18 +135,27 @@ def test_asymmetric_flag(tmp_path):
     assert r["values"]["unpaired_pct"] == round(100 * 144 / (lab > 0).sum(), 2)
 
 
-def test_smoothing_fills_a_ragged_surface():
+def test_smoothing_only_removes_and_never_relabels():
     g = np.indices((32, 32, 32)) - 15.5
     ball = (g ** 2).sum(0) <= 12 ** 2
-    lab = np.where(ball, np.where(g[2] > 8, 2, 1), 0).astype(np.int16)
-    rough = lab.copy()
+    rng = np.random.default_rng(0)
+    rough = np.where(ball, rng.integers(1, 5, ball.shape), 0).astype(np.int16)
     top = ball & ~np.roll(ball, -1, axis=2)
     i = np.indices(ball.shape)
-    pits = top & (g[2] > 8) & (i[0] % 3 == 0) & (i[1] % 3 == 0)
-    rough[pits] = 0
+    rough[top & (g[2] > 8) & (i[0] % 3 == 0) & (i[1] % 3 == 0)] = 0
+    rough[16, 16, 28] = 2
     out = smooth(rough, (1, 1, 1))
-    assert (out[pits] == 2).mean() > 0.7, "most pits filled with superior longitudinal"
-    assert abs(int((out > 0).sum()) - int(ball.sum())) < 0.02 * ball.sum()
+    assert not ((out > 0) & (rough == 0)).any(), "no tissue added: pits stay open"
+    assert (out[out > 0] == rough[out > 0]).all(), "every kept voxel keeps its label"
+    assert out[16, 16, 28] == 0, "a spike off the outline goes"
+
+
+def test_thin_inferior_longitudinal_survives_smoothing():
+    lab = np.zeros((20, 64, 20), np.int16)
+    lab[2:18, 2:62, 2:18] = VERTICAL
+    lab[9:11, 7:57, 5:7] = INFLONG
+    out = smooth(lab, (1, 1, 1))
+    assert (out == INFLONG).sum() >= 0.9 * (lab == INFLONG).sum(), "a 2 x 2 x 50 mm rod keeps most of its voxels"
 
 
 def test_session_fix_keeps_left_right_and_muscles_consistent(tmp_path):
@@ -161,7 +171,7 @@ def test_session_fix_keeps_left_right_and_muscles_consistent(tmp_path):
     m, s = (np.asanyarray(nib.load(p).dataobj).astype(int) for p in (main, side))
     assert main.endswith("labels/tp01.nii.gz") and side.endswith("lateral/tp01.nii.gz")
     assert (m == s % 100).all(), "muscle labels follow the left-right labels"
-    assert faces(s) < faces(lat), "smoother boundaries"
+    assert faces(s) < faces(lat) and ((s > 0) == (lat > 0)).all(), "specks join their neighbours; the outline is not smoothed"
 
 
 def test_no_inferior_longitudinal_above_superior_longitudinal():
@@ -242,6 +252,16 @@ def test_autofix_equals_the_qa_app_reference():
         mine, _ = autofix(lab, img, zooms, tongue_prob=prob, prob_cut=0.99)
         theirs = R.run_pipeline(lab.astype(np.int32), img, zooms, steps, tongue_prob=prob)
         assert int((mine != theirs).sum()) == 0
+
+
+def test_empty_muscle_is_flagged(tmp_path):
+    cfg = LatsConfig(output_prefix=tmp_path / "out", timepoints=[Timepoint(index=0, image=tmp_path / "a.nii.gz")])
+    sst = cfg.output_prefix / "sst"
+    sst.mkdir(parents=True)
+    lab = np.pad(tongue(), 4)
+    lab[lab == 4] = 1
+    nib.save(nib.Nifti1Image(lab.astype(np.uint8), np.eye(4)), str(sst / "sst_seg_autofix.nii.gz"))
+    assert [f for f in write_flags(cfg)["flags"] if f.startswith("label_missing")] == ["label_missing_4"]
 
 
 def test_flags_read_the_labels_this_run_made(tmp_path):

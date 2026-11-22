@@ -29,18 +29,26 @@ qa_labels() {
   if [ "$id" = "$sub" ]; then echo "$qd/$sub/anat/${sub}_space-sst_desc-qa_dseg.nii.gz"
   else echo "$qd/$sub/${id#*_}/anat/${id}_space-sst_desc-qa_dseg.nii.gz"; fi
 }
-qa_included() { local j=${1%.nii.gz}.json; [ ! -f "$j" ] || { grep -q '"status": "done"' "$j" && grep -q '"decision": "include"' "$j"; }; }
+qa_included() { local j=${1%.nii.gz}.json; [ -f "$j" ] && grep -q '"status": "done"' "$j" && grep -q '"decision": "include"' "$j"; }
 qa_applied() {
   local j=${2%.nii.gz}.json
   grep -q "\"sha256\": \"$(sha256 "$2")\"" "$1/qa_applied.json" 2>/dev/null || return 1
   if [ -f "$j" ]; then grep -q "\"sidecar_sha256\": \"$(sha256 "$j")\"" "$1/qa_applied.json"
   else grep -q '"sidecar_sha256": null' "$1/qa_applied.json"; fi
 }
+case " $* " in *" --overwrite "*) ow=1 ;; *) ow=0 ;; esac
+if [ "$ow" = 0 ] && [ -s "$out/stats/volumes.csv" ]; then
+  if [ ! -f "$out/inputs.txt" ]; then echo "note: no inputs.txt in $out, sessions not checked"
+  elif [ "$(cat "$out/inputs.txt")" != "$(printf '%s\n' "${imgs[@]}")" ]; then
+    echo "sessions changed, rerun with --overwrite: $out" >&2
+    exit 1
+  fi
+fi
 qa_args=() want=
 if [ -n "${LATS_QA_DIR:-}" ]; then
   qa_file=$(qa_labels "$id" "$LATS_QA_DIR")
   if [ ! -r "$qa_file" ] || ! qa_included "$qa_file"; then
-    echo "no included QA labels for $id, nothing to do: $qa_file"
+    echo "no included QA labels for $id (labels with a record marked done, include), nothing to do: $qa_file"
     exit 0
   fi
   want=$qa_file
@@ -50,18 +58,23 @@ if [ -n "${LATS_QA_DIR:-}" ]; then
   fi
   qa_args=(--qa-labels "$qa_file")
   echo "qa labels: $qa_file"
-elif [ -s "$out/stats/volumes.csv" ]; then
+elif [ "$ow" = 0 ] && [ -s "$out/stats/volumes.csv" ]; then
   echo "already done, skipping: $out/stats/volumes.csv exists"
   exit 0
 fi
 for img in "${imgs[@]}"; do
   [ -r "$img" ] || { echo "cannot read image: $img" >&2; exit 1; }
 done
+given=("${imgs[@]}")
+for k in "${!imgs[@]}"; do imgs[k]=$(readlink -f "${imgs[k]}"); done
+[ -z "$want" ] || qa_args=(--qa-labels "$(readlink -f "$want")")
 command -v apptainer >/dev/null || { echo "apptainer not found on PATH" >&2; exit 1; }
 mkdir -p "$out"
+printf '%s\n' "${given[@]}" >"$out/inputs.txt"
 
-binds=$out
-while read -r dir; do binds+=",$dir:$dir:ro"; done < <(for f in "${imgs[@]}" "${qa_args[@]:1}"; do dirname "$f"; done | sort -u)
+binds=
+while read -r dir; do binds+="$dir:$dir:ro,"; done < <(for f in "${imgs[@]}" "${qa_args[@]:1}"; do dirname "$f"; done | sort -u)
+binds+=$(dirname "$out")
 
 export APPTAINERENV_OMP_NUM_THREADS=$cpus
 export APPTAINERENV_MKL_NUM_THREADS=$cpus

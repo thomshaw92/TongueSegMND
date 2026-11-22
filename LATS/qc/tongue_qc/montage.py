@@ -78,6 +78,12 @@ def _ras_geom(img: nib.Nifti1Image) -> tuple[tuple[int, int, int], tuple[float, 
     )
 
 
+def _ras_affine(img: nib.Nifti1Image) -> np.ndarray:
+    """The affine of the RAS-canonical view, from the header alone."""
+    ornt = nib.orientations.io_orientation(img.affine)
+    return img.affine @ nib.orientations.inv_ornt_aff(ornt, img.shape[:3])
+
+
 def _load_array(img: nib.Nifti1Image) -> np.ndarray:
     """The whole volume as one array, read with a bounded transient."""
     proxy = img.dataobj
@@ -369,6 +375,8 @@ def render_scan(
         )
     if not np.allclose(img_zooms, seg_zooms, atol=1e-3):
         warnings.append(f"zoom mismatch: image {img_zooms} vs seg {seg_zooms}")
+    if not np.allclose(_ras_affine(image_nii), _ras_affine(seg_nii), atol=1e-3):
+        warnings.append("affine mismatch: the image and seg headers place them differently; check the overlay")
     shape, zooms = seg_shape, seg_zooms
 
     # segmentation: bbox, then the frames that will actually be drawn

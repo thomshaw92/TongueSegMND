@@ -256,6 +256,18 @@ def test_reapply_refuses_unfinished_records_and_other_sessions(tmp_path):
     swapped = dataclasses.replace(cfg, qa_labels=qa, timepoints=cfg.timepoints[::-1])
     with pytest.raises(ValueError, match="sessions differ"):
         prepare_reapply(swapped)
+    other = tmp_path / "other"
+    other.mkdir()
+    moved = [Timepoint(index=tp.index, image=other / tp.image.name) for tp in cfg.timepoints]
+    for tp in moved:
+        tp.image.write_bytes(b"")
+    with pytest.raises(ValueError, match="sessions differ"):
+        prepare_reapply(dataclasses.replace(cfg, qa_labels=qa, timepoints=moved))
+    run = cfg.output_prefix / "lats_run.json"
+    run.write_text(json.dumps({**json.loads(run.read_text()), "reg_transform": "s", "autofix": True, "shape": True}))
+    for k, v in (("reg_transform", "a"), ("autofix", False), ("shape", False)):
+        with pytest.raises(ValueError, match=f"these differ: {k}"):
+            prepare_reapply(dataclasses.replace(cfg, qa_labels=qa, **{k: v}))
     assert (cfg.output_prefix / "stats/volumes.csv").is_file(), "nothing moved before the checks pass"
 
 

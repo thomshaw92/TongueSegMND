@@ -52,7 +52,7 @@ def inertia_descriptors(coords: np.ndarray) -> dict:
 
 # Surface
 
-# Gaussian pre-smoothing (voxels) before marching cubes.
+# Gaussian pre-smoothing (mm) before marching cubes.
 SURFACE_SMOOTH_SIGMA = 1.0
 
 
@@ -82,7 +82,7 @@ def mesh_from_mask(mask: np.ndarray, zooms, sigma: float = SURFACE_SMOOTH_SIGMA)
     # Pad so objects touching the array edge still produce a closed surface.
     padded = np.pad(mask.astype(float), 3, mode="constant")
     if sigma and sigma > 0:
-        padded = ndimage.gaussian_filter(padded, sigma)
+        padded = ndimage.gaussian_filter(padded, [sigma / float(z) for z in zooms])
     verts, faces, _, _ = measure.marching_cubes(
         padded, level=0.5, spacing=tuple(float(z) for z in zooms)
     )

@@ -36,6 +36,11 @@ test('majorCC (sup-long, and a paired muscle with a speck)', () => {
   const n = (a) => a.reduce((s, v) => s + (v ? 1 : 0), 0);
   assert.strictEqual(n(kept), 6 * 7 * 6 + 5 * 7 * 6, 'both bundles kept, speck dropped');
 });
+test('largestPiece keeps only the first of two equal pieces, as LATS does', () => {
+  const d = [5, 2, 2], two = new Int32Array(20);
+  for (let i = 0; i < 4; i++) { two[i] = 1; two[16 + i] = 3; }
+  assert.deepStrictEqual([...P.largestPiece(two, d)], [1, 1, 1, 1, ...new Array(16).fill(0)]);
+});
 test('edt (max abs err < 1e-4 mm)', () => {
   const e = P.edt(u8(lab.data), dims, zooms), g = Float32Array.from(load('edt').data);
   let m = 0; for (let i = 0; i < g.length; i++) m = Math.max(m, Math.abs(e[i] - g[i]));

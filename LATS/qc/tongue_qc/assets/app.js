@@ -72,7 +72,7 @@
 
   /* state */
 
-  /* scan_id -> {mri, seg, notes, tooth, toothVol, toothShape, rated_at} */
+  /* scan_id -> {mri, seg, notes, tooth, toothVol, toothShape, rated_at, rater} */
   var records = new Map();
   var counts = { rated: 0, partial: 0 };
   var idx = 0;
@@ -190,7 +190,7 @@
   /* records */
 
   function blankRec() {
-    return { mri: null, seg: null, notes: '', tooth: false, toothVol: null, toothShape: null, rated_at: '' };
+    return { mri: null, seg: null, notes: '', tooth: false, toothVol: null, toothShape: null, rated_at: '', rater: '' };
   }
 
   /* y/yes/1/true -> 'y', n/no/0/false -> 'n', anything else -> null. */
@@ -221,7 +221,8 @@
       tooth: tooth,
       toothVol: tooth ? ynOrNull(v.toothVol) : null,
       toothShape: tooth ? ynOrNull(v.toothShape) : null,
-      rated_at: v.rated_at ? String(v.rated_at) : ''
+      rated_at: v.rated_at ? String(v.rated_at) : '',
+      rater: v.rater ? String(v.rater) : ''
     };
   }
 
@@ -243,11 +244,11 @@
     return r ? {
       mri: r.mri, seg: r.seg, notes: r.notes,
       tooth: r.tooth, toothVol: r.toothVol, toothShape: r.toothShape,
-      rated_at: r.rated_at
+      rated_at: r.rated_at, rater: r.rater
     } : blankRec();
   }
 
-  function stamp(r) { r.rated_at = isBlank(r) ? '' : nowISO(); }
+  function stamp(r) { r.rated_at = isBlank(r) ? '' : nowISO(); r.rater = isBlank(r) ? '' : (r.rater || raterName()); }
 
   function pushUndo(id, prev) {
     if (undoSuspended) return;
@@ -1013,7 +1014,7 @@
         tooth ? '1' : '0',
         tooth && r.toothVol ? r.toothVol : '',
         tooth && r.toothShape ? r.toothShape : '',
-        rater,
+        (r && r.rater) || rater,
         (r && r.rated_at) || '',
         s.order === undefined ? i : s.order
       ].map(q).join(','));
@@ -1074,12 +1075,22 @@
         tooth: tflag,
         toothVol: col.tooth_affects_volume >= 0 ? r[col.tooth_affects_volume] : '',
         toothShape: col.tooth_affects_shape >= 0 ? r[col.tooth_affects_shape] : '',
-        rated_at: col.rated_at >= 0 ? (r[col.rated_at] || '') : ''
+        rated_at: col.rated_at >= 0 ? (r[col.rated_at] || '') : '',
+        rater: col.rater >= 0 ? (r[col.rater] || '').trim() : ''
       });
       if (isBlank(inc)) continue;
       var existing = records.get(id);
-      var clash = !!existing && (existing.mri !== null || existing.seg !== null || existing.tooth) &&
-        (existing.mri !== inc.mri || existing.seg !== inc.seg || existing.tooth !== inc.tooth);
+      if (existing) {
+        inc.notes = inc.notes || existing.notes;
+        inc.toothVol = inc.toothVol || existing.toothVol;
+        inc.toothShape = inc.toothShape || existing.toothShape;
+        inc.rater = inc.rater || existing.rater;
+        inc = normRec(inc);
+      }
+      var flat = function (v) { return String(v).replace(/[\r\n]+/g, ' '); };
+      var clash = !!existing && ['mri', 'seg', 'notes', 'tooth', 'toothVol', 'toothShape'].some(function (k) {
+        return flat(existing[k]) !== flat(inc[k]);
+      });
       if (clash) conflicts++;
       pending.push({ id: id, rec: inc, clash: clash });
     }
@@ -1253,6 +1264,11 @@
       suggestedName: 'tongue_qc_ratings.csv',
       types: [{ description: 'CSV', accept: { 'text/csv': ['.csv'] } }]
     }).then(function (h) {
+      return h.getFile().then(function (f) { return f.text(); }).then(function (text) {
+        if (text.indexOf('scan_id') >= 0) { importCSV(text); resetSessionCounters(); }
+        return h;
+      });
+    }).then(function (h) {
       fsHandle = h;
       tier = 'fs';
       setTierLabel();
@@ -1264,10 +1280,11 @@
     });
   }
 
-  /* Server mode only: adopt an existing on-disk CSV when this browser is empty. */
+  /* Server mode only: merge the on-disk CSV before the first save. */
   function tryServerLoad() {
     if (tier !== 'server') return;
-    if (records.size) { setStatus('idle', 'server mode \u00b7 saving starts with your first rating'); return; }
+    var had = records.size;
+    ckBusy = true;
     var attempt = function (n) {
       if (n >= LOAD_URLS.length) return Promise.reject(new Error('none'));
       return fetch(LOAD_URLS[n]).then(function (r) {
@@ -1276,13 +1293,19 @@
       }).catch(function () { return attempt(n + 1); });
     };
     attempt(0).then(function (text) {
-      if (!text || text.indexOf('scan_id') < 0) return;
-      var res = importCSV(text, { force: true });
+      if (!text || text.indexOf('scan_id') < 0) throw new Error('empty');
+      var res = importCSV(text);
       resetSessionCounters();
-      setStatus('ok', 'resumed ' + res.applied + ' rating(s) from the CSV on disk' +
+      ckDirty = !!had || ckPending;
+      setStatus('ok', (had ? 'merged ' : 'resumed ') + res.applied + ' rating(s) from the CSV on disk' +
+        (res.skipped ? ' \u00b7 kept ' + res.skipped + ' differing rating(s) from this browser' : '') +
         (res.unknown ? ' \u00b7 ' + res.unknown + ' unknown scan_id(s) ignored' : ''));
     }).catch(function () {
       setStatus('idle', 'server mode \u00b7 saving starts with your first rating');
+    }).then(function () {
+      ckBusy = false;
+      ckPending = false;
+      runCheckpoint(false);
     });
   }
 
@@ -1705,6 +1728,13 @@
     document.addEventListener('keydown', onKeyDown);
     document.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', function () { document.body.classList.remove('ovhidden'); });
+    window.addEventListener('storage', function onOtherTab(ev) {
+      if (!ev.key || ev.key.lastIndexOf(LS_PREFIX, 0) !== 0) return;
+      window.removeEventListener('storage', onOtherTab);
+      setStatus('err', 'This build is also open in another tab or window; close one of them.');
+      alert('This build is also open in another tab or window. Each saves only its own ratings, and the last save ' +
+        'wins. Close one of them.');
+    });
     window.addEventListener('beforeunload', function () {
       flushNotes();
       if (ckTimer !== null) { clearTimeout(ckTimer); ckTimer = null; runCheckpoint(false, true); }

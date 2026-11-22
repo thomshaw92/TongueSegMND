@@ -29,6 +29,8 @@ def _register_atlas_to_tongue(
     od = _P(output_dir)
     od.mkdir(parents=True, exist_ok=True)
     prefix = od / "atlas2tongue_"
+    for stale in ("1Warp.nii.gz", "1InverseWarp.nii.gz"):
+        _P(f"{prefix}{stale}").unlink(missing_ok=True)
     env = dict(os.environ)
     env["ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS"] = str(threads)
 

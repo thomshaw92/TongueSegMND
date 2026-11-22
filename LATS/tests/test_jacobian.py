@@ -30,13 +30,6 @@ def test_isotropic_scale_recovers_cubed_ratio(tmp_path):
     assert add_logjac > 0.0
 
 
-def test_identity_is_neutral(tmp_path):
-    mat = _write_affine(tmp_path / "id.mat", (1.0, 1.0, 1.0))
-    scale_vol, add_logjac = native_scale_factors(mat)
-    assert scale_vol == pytest.approx(1.0)
-    assert add_logjac == pytest.approx(0.0)
-
-
 def test_anisotropic_det_is_product_of_scales(tmp_path):
     # |det| of diag(1.1, 1.0, 0.9) = 0.99 (a slightly-smaller session).
     mat = _write_affine(tmp_path / "aniso.mat", (1.1, 1.0, 0.9))

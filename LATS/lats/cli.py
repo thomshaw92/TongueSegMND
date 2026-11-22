@@ -72,8 +72,8 @@ def _build_parser() -> argparse.ArgumentParser:
     pre.add_argument("--crop-denoise", action="store_true",
                      help="also denoise the crop and QC image (off by default, as --denoise)")
     pre.add_argument("--isotropic-mm", type=float, default=1.0,
-                     help="resample the crop and QC image to this isotropic mm "
-                          "(default 1.0; 0 disables)")
+                     help="resample the crop and QC image to this isotropic mm; must equal the segmenter "
+                          "template's spacing (default 1.0; 0 disables)")
     pre.add_argument("--no-qc-preproc", action="store_true",
                      help="QC/native image stays raw instead of being re-preprocessed "
                           "(whole+local N4, isotropic; on by default)")

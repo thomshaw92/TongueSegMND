@@ -22,7 +22,8 @@ export function readNifti(buf) {
   for (let z = 0; z < nz; z++) for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
     dataC[(x * ny + y) * nz + z] = raw[f++] * sclSlope + sclInter;
   }
-  let affine = [[zooms[0], 0, 0, 0], [0, zooms[1], 0, 0], [0, 0, zooms[2], 0], [0, 0, 0, 1]];
+  let affine = [[-zooms[0], 0, 0, (nx - 1) / 2 * zooms[0]], [0, zooms[1], 0, -(ny - 1) / 2 * zooms[1]],
+    [0, 0, zooms[2], -(nz - 1) / 2 * zooms[2]], [0, 0, 0, 1]];
   if (dv.getInt16(254, true) > 0) affine = [0, 1, 2].map(r => [0, 1, 2, 3].map(c => gf(280 + 16 * r + 4 * c))).concat([[0, 0, 0, 1]]);
   else if (dv.getInt16(252, true) > 0) {           // qform: quaternion rotation, qfac from pixdim[0]
     const [b, c, d] = [gf(256), gf(260), gf(264)], a = Math.sqrt(Math.max(0, 1 - b * b - c * c - d * d));
@@ -34,6 +35,8 @@ export function readNifti(buf) {
   }
   return { dims: [nx, ny, nz], zooms, affine, dataC, header: new Uint8Array(buf.slice(0, voxOffset)) };
 }
+
+export const sameAffine = (a, b, tol = 1e-3) => a.every((row, i) => row.every((v, j) => Math.abs(v - b[i][j]) <= tol));
 
 // Write a label volume (uint8) reusing the input header, patched to datatype 2.
 export function writeNiftiLabels(header, dataC, dims) {
@@ -48,8 +51,11 @@ export function writeNiftiLabels(header, dataC, dims) {
   dv.setFloat32(116, 0, true);       // scl_inter
   const out = new Uint8Array(buf, voxOffset, nVox);
   let f = 0;
-  for (let z = 0; z < nz; z++) for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++)
-    out[f++] = dataC[(x * ny + y) * nz + z];       // C order -> file (Fortran) order
+  for (let z = 0; z < nz; z++) for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
+    const v = dataC[(x * ny + y) * nz + z];        // C order -> file (Fortran) order
+    if (!(v >= 0 && v <= 255)) throw new Error(`label value ${v} does not fit uint8`);
+    out[f++] = v;
+  }
   return new Uint8Array(buf);
 }
 

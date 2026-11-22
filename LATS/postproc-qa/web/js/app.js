@@ -1,4 +1,4 @@
-import { readNifti, writeNiftiLabels, gunzipIfNeeded } from './nifti.js';
+import { readNifti, writeNiftiLabels, gunzipIfNeeded, sameAffine } from './nifti.js';
 import { runPipeline, largestPiece, moveRotation, moveVolumes, tongueCentre, qcMetrics, midlinePlane, adjustPlane, lateralCounts, planeMask, shapeChecks, SHAPE_FLAGS, rasOrder, toRas, fromRas } from './postproc.js';
 import * as Q from './qa.js';
 import { brushVoxels, applyTool } from './edit.js';
@@ -43,8 +43,8 @@ Smoothing comes after the dark and confidence cuts.</p>`,
 corrected outline, so the other muscles move down with the new top.</p>`,
   order: `<p><b>No inferior longitudinal above superior longitudinal</b>: in each column, inferior longitudinal above the lowest
 superior longitudinal voxel joins the muscles around it.</p>`,
-  smooth: `<p><b>Smooth</b> blurs the outline and each muscle by sigma (mm) and keeps the tongue where the outline weight is at
-least half, each voxel going to the muscle with the most weight.</p>`,
+  smooth: `<p><b>Smooth</b> blurs the outline by sigma (mm) and removes tongue where the outline weight is under half. It
+never adds tongue and never moves a voxel from one muscle to another.</p>`,
   genio: `<p><b>Genioglossus rules</b>: genioglossus may not form the side of the tongue or lie above vertical in its coronal
 slice, nor reach more than 4 mm in front of vertical or 11 mm in front of superior longitudinal in its sagittal slice
 (limits the hand-drawn maps never break). Such voxels are removed; any enclosed by tongue join their neighbours.</p>`,
@@ -64,7 +64,7 @@ The dials turn it about the centre of the tongue, up to 10 degrees: pitch shows 
 and roll in the coronal view, and the line in each dial leans the way the labels turn in that view. The segmenter's
 confidence map moves with the labels; the scan does not. While you drag, the view shows the corrected labels moved; the
 fixes run again when you let go. Turning resamples the labels, which roughens their edges a little; the smoothing step
-evens them out.</p>`,
+trims the roughness at the outline.</p>`,
   midline: `<p><b>LATS mirror plane</b>: LATS registers the template to its left-right mirror image and splits at the plane
 halfway. It is used when LATS wrote midline.json.</p><p><b>Genioglossus centroid</b>: a left-right plane through the centre of
 genioglossus. <b>Tilted</b>: the plane through the centre of genioglossus at right angles to the tongue's shortest
@@ -218,12 +218,12 @@ async function openFolder(handle) {
   state.records = {};
   for (const it of state.items) state.records[keyOf(it)] = (await readJson([...it.qaFolder, it.sidecar])) || Q.newRecord(it);
   state.seen = Object.fromEntries(Object.entries(state.records).map(([k, r]) => [k, r.updated]));
-  // Sessions rated against an earlier re-apply go back to the list; the scan rating stays.
-  const stale = state.items.filter(i => i.applied && state.records[keyOf(i)].applied_sha256 && state.records[keyOf(i)].applied_sha256 !== i.appliedSha);
+  // Items whose inputs LATS has rewritten since go back to the list; a session's scan rating stays.
+  const stale = state.items.filter(i => Q.stale(i, state.records[keyOf(i)]));
   for (const i of stale) {
-    const r = state.records[keyOf(i)];
-    state.records[keyOf(i)] = Q.touch({ ...Q.newRecord(i), mri_quality: r.mri_quality, status: r.mri_quality ? 'in progress' : 'to do', history: r.history },
-      rater() || null, 'reopened: LATS re-applied the template since');
+    const r = state.records[keyOf(i)], q = i.pass === 'session' ? r.mri_quality : null;
+    state.records[keyOf(i)] = Q.touch({ ...Q.newRecord(i), mri_quality: q, status: q ? 'in progress' : 'to do', history: r.history },
+      rater() || null, i.pass === 'session' ? 'reopened: LATS re-applied the template since' : 'reopened: LATS rewrote the template since');
     await saveRecord(i).catch(() => {});
   }
   if (stale.length) await writeTsv();
@@ -345,6 +345,7 @@ function loadItem(i) {
     if (image.dims.some((d, k) => d !== label.dims[k])) {
       renderItemBar(); status(`Grid mismatch for ${it.id}: image ${image.dims} vs labels ${label.dims}.`); return;
     }
+    const moved = sameAffine(image.affine, label.affine) ? '' : ' Warning: the image and labels headers differ in position or orientation (affine); check that the labels sit on the tongue.';
     try { state.ras = rasOrder(label.dims, label.zooms, label.affine); } catch (e) {
       renderItemBar(); status(`${it.id}: ${e.message}.`); return;
     }
@@ -388,7 +389,7 @@ function loadItem(i) {
     renderItemBar();
     renderStep();
     await recompute();
-    status(`${it.id}: ${r.status === 'done' ? `done (${r.decision}); open for review, and saving again replaces it` : 'ready'}.`);
+    status(`${it.id}: ${r.status === 'done' ? `done (${r.decision}); open for review, and saving again replaces it` : 'ready'}.${moved}`);
   });
 }
 
@@ -583,7 +584,8 @@ const serial = (f) => { const p = saving.then(f); saving = p.catch(() => {}); re
 const itemFields = () => {
   const a = asymmetry(), tmpl = state.pass === 'template';
   return { steps: tmpl ? state.settings : null, options_changed: tmpl ? optionsChanged(state.settings) : null, midline: midlineRecord(),
-    asymmetry_pct: a ? +a.pct.toFixed(2) : null, ...shapeRecord(), applied_sha256: tmpl ? null : cur().appliedSha, notes: $('notes').value };
+    asymmetry_pct: a ? +a.pct.toFixed(2) : null, ...shapeRecord(), applied_sha256: tmpl ? null : cur().appliedSha, labels_in_sha256: cur().labelsInSha,
+    template_sha256: tmpl ? cur().templateSha : null, notes: $('notes').value };
 };
 
 function edit(patch, action) {
@@ -677,7 +679,7 @@ async function writeTsv() {
   await writeFile([...Q.QA_DIR, 'qa.tsv'], Q.toTsv(rows.sort((a, b) => (a.pass + a.item).localeCompare(b.pass + b.item))));
 }
 
-const saveLabels = async (it = cur()) => writeFile([...it.qaFolder, it.labels], await gzip(writeNiftiLabels(state.label.header, state.corrected, state.label.dims)));
+const saveLabels = (it = cur()) => serial(async () => writeFile([...it.qaFolder, it.labels], await gzip(writeNiftiLabels(state.label.header, state.corrected, state.label.dims))));
 const onDiskOk = (it) => serial(() => unchangedOnDisk(it));
 
 function missingRating() {
@@ -727,15 +729,20 @@ async function touchUp() {
 
 async function reloadEdit() {
   const it = cur();
+  let moved = false;
   try {
     const edited = await loadNifti([...it.qaFolder, it.labels]);
     if (edited.dims.some((d, k) => d !== state.label.dims[k])) throw new Error('grid differs from the image');
-    state.corrected = Int32Array.from(edited.dataC, v => Math.round(v));
+    moved = !sameAffine(edited.affine, state.label.affine);
+    const vals = Int32Array.from(edited.dataC, v => Math.round(v));
+    const bad = [...new Set(vals)].filter(v => v < 0 || v > 4);
+    if (bad.length) throw new Error(`labels must be 0 to 4, found ${bad.sort((a, b) => a - b).join(', ')}`);
+    state.corrected = vals;
   } catch (e) { status('Could not reload: ' + e.message); return false; }
   state.frozen = true; state.edit.undo = [];
   await edit({ touched_up: true, touch_pending: false }, 'touch-up reloaded');
   renderStep(); await recompute();
-  status('Edited labels loaded. Include saves them.');
+  status('Edited labels loaded. Include saves them.' + (moved ? ' Warning: their header differs from the labels LATS wrote in position or orientation (affine); check that they line up.' : ''));
   return true;
 }
 
@@ -804,16 +811,17 @@ function stroke(e) {
 }
 const touchPending = () => !!rec().touch_pending && (status('Press Reload edited labels first, so the edits saved in ITK-SNAP are kept.'), true);
 function afterEdit(action) {
-  if (!state.label) return Promise.resolve();
+  if (!state.label) return Promise.resolve(false);
   const it = cur(), first = !state.frozen;
-  state.frozen = true;
   return busy(async () => {
     if (rec(it).status !== 'done') {
-      if (!(await onDiskOk(it))) return;
-      try { await saveLabels(it); } catch { return; }
+      if (!(await onDiskOk(it))) return false;
+      try { await saveLabels(it); } catch (e) { status('Could not save the labels: ' + e.message); return false; }
     }
+    state.frozen = true;
     if (first) await edit({ touched_up: true, labels: it.labels }, action);
     renderStep(); await recompute();
+    return true;
   });
 }
 async function endStroke() {
@@ -821,8 +829,7 @@ async function endStroke() {
   state.edit.stroke = null;
   if (!s || !s.size) return;
   state.edit.undo.push(s);
-  await afterEdit('edited in the app');
-  status(`${s.size} voxels changed${rec().status === 'done' ? '; not saved until you include it again' : ' and saved'}. Z or Cmd+Z undoes the stroke.`);
+  if (await afterEdit('edited in the app')) status(`${s.size} voxels changed${rec().status === 'done' ? '; not saved until you include it again' : ' and saved'}. Z or Cmd+Z undoes the stroke.`);
 }
 async function keepLargest() {
   if (!state.label || state.busy || !needRater()) return;
@@ -833,8 +840,7 @@ async function keepLargest() {
   if (!s.size) { status('The tongue is already one piece.'); return; }
   for (const i of s.keys()) state.corrected[i] = 0;
   state.edit.undo.push(s);
-  await afterEdit('kept the largest piece');
-  status(`${s.size} voxels not joined to the tongue removed${rec().status === 'done' ? '; not saved until you include it again' : ' and saved'}. Z or Cmd+Z undoes this.`);
+  if (await afterEdit('kept the largest piece')) status(`${s.size} voxels not joined to the tongue removed${rec().status === 'done' ? '; not saved until you include it again' : ' and saved'}. Z or Cmd+Z undoes this.`);
 }
 async function undoStroke() {
   if (!state.label) return;
@@ -842,8 +848,7 @@ async function undoStroke() {
   const s = state.edit.undo.pop();
   if (!s) { status('Nothing to undo.'); return; }
   for (const [i, from] of s) state.corrected[i] = from;
-  await afterEdit('edit undone');
-  status(`Stroke undone (${s.size} voxels).`);
+  if (await afterEdit('edit undone')) status(`Stroke undone (${s.size} voxels).`);
 }
 ['mousedown', 'mousemove', 'mouseup'].forEach(type => $('nv').addEventListener(type, (e) => {
   if (e.target.closest('#sliceBtns')) return;

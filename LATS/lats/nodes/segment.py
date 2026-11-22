@@ -1,7 +1,9 @@
 """Run the tongue segmenter in prep-crop and segment-cropped modes."""
 from __future__ import annotations
 
+import os
 import shlex
+import sys
 
 from nipype.interfaces.utility import Function
 from nipype.pipeline import engine as pe
@@ -25,6 +27,8 @@ def _segmenter_cmd(runtime, container, pipeline, assets, container_args,
         return cmd
     mount = "-v" if runtime == "docker" else "--bind"
     launch = ["docker", "run", "--rm"] if runtime == "docker" else ["apptainer", "run"]
+    if runtime == "docker" and sys.platform.startswith("linux"):
+        launch += ["--user", f"{os.getuid()}:{os.getgid()}"]
     cmd = [*launch, mount, f"{inp.parent}:/in:ro", mount, f"{out}:/out"]
     if assets:
         cmd += [mount, f"{_P(assets).resolve()}:/assets:ro"]
@@ -53,7 +57,7 @@ def _run(cmd, runtime, label):
 
 def _prep_crop_one(
     image, timepoint_idx, runtime, container, pipeline, modality, assets,
-    container_args, threads, output_dir,
+    container_args, threads, output_dir, iso_mm,
 ) -> tuple[str, str, str]:
     """Register+crop one session. Returns (cropped, affine_mat, crop_json)."""
     import json
@@ -95,6 +99,11 @@ def _prep_crop_one(
     if not warped.is_file():
         warped = od / "work" / "reg_Warped.nii.gz"
     tmpl_affine = np.array(nib.load(str(warped)).affine, dtype=float)
+    spacing = nib.affines.voxel_sizes(tmpl_affine)
+    if iso_mm and iso_mm > 0 and not np.allclose(spacing, iso_mm, atol=1e-3):
+        raise ValueError(f"--isotropic-mm {iso_mm:g} differs from the segmenter template's spacing "
+                         f"{np.round(spacing, 4).tolist()} mm, and the segmenter puts its prediction back on the "
+                         "template grid; use the template spacing, or 0 to keep it")
     cimg = nib.load(str(cropped))
     start = np.array([box["z_min"], box["x_min"], box["y_min"], 1.0])
     new_aff = np.array(cimg.affine, dtype=float)
@@ -117,7 +126,7 @@ def build_prep_crop(config: LatsConfig) -> pe.MapNode:
         Function(
             input_names=["image", "timepoint_idx", "runtime", "container",
                          "pipeline", "modality", "assets", "container_args",
-                         "threads", "output_dir"],
+                         "threads", "output_dir", "iso_mm"],
             output_names=["cropped", "affine_mat", "crop_json"],
             function=_prep_crop_one,
         ),
@@ -133,6 +142,7 @@ def build_prep_crop(config: LatsConfig) -> pe.MapNode:
     node.inputs.container_args = config.container_args
     node.inputs.threads = config.n_procs
     node.inputs.output_dir = str(intermediate_dir(config.output_prefix) / "prep_crop")
+    node.inputs.iso_mm = config.isotropic_mm
     return node
 
 

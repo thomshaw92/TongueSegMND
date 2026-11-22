@@ -24,6 +24,8 @@ def _register_timepoint(
     od = _P(output_dir)
     od.mkdir(parents=True, exist_ok=True)
     prefix = od / f"tp{timepoint_idx:02d}_"
+    for stale in ("1Warp.nii.gz", "1InverseWarp.nii.gz"):
+        _P(f"{prefix}{stale}").unlink(missing_ok=True)
 
     env = dict(os.environ)
     env["ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS"] = str(threads)
@@ -82,12 +84,12 @@ def _warp_labels_to_timepoint(
         "-r", str(timepoint_image),
         "-o", str(out),
         "-n", "GenericLabel",
-        "-t", f"[{affine},1]",
     ]
-    if inverse_warp:
-        cmd += ["-t", str(inverse_warp)]
     if native_affine:
         cmd += ["-t", f"[{native_affine},1]"]
+    cmd += ["-t", f"[{affine},1]"]
+    if inverse_warp:
+        cmd += ["-t", str(inverse_warp)]
 
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:

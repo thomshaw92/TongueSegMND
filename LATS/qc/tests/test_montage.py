@@ -549,3 +549,12 @@ def test_rendering_is_byte_for_byte_deterministic(normal_scan: Scan, tmp_path: P
     assert a.files == b.files
     for key, name in a.files.items():
         assert (a_dir / name).read_bytes() == (b_dir / name).read_bytes(), f"{key} differs"
+
+
+def test_affine_mismatch_is_warned(normal_scan: Scan, out_dir: Path) -> None:
+    assert not any("affine mismatch" in w for w in render_scan(normal_scan, out_dir).warnings)
+    seg = nib.load(str(normal_scan.seg_native))
+    shifted = seg.affine.copy()
+    shifted[:3, 3] += 2.0
+    nib.save(nib.Nifti1Image(np.asanyarray(seg.dataobj), shifted), str(normal_scan.seg_native))
+    assert any("affine mismatch" in w for w in render_scan(normal_scan, out_dir).warnings)
