@@ -155,7 +155,7 @@ def suplong_inferior_clip(labels):
     zz = np.broadcast_to(np.arange(out.shape[2]), out.shape)
     below = (out == SUPLONG) & (zz < zmin)
     out[below] = 0
-    return fill_nearest(fill_nearest(out, below, ban=SUPLONG), below)
+    return fill_nearest(out, below, ban=SUPLONG)
 
 
 def _close2d(m, r):
@@ -371,7 +371,7 @@ def genio_rules(labels, zooms):
     edge = np.zeros(labels.shape, bool)
     edge[[0, -1]], edge[:, [0, -1]], edge[:, :, [0, -1]] = True, True, True
     enclosed = bad & ~reach(edge, out == 0)
-    return fill_nearest(out, enclosed) if enclosed.any() else out
+    return fill_nearest(out, enclosed, ban=GENIO) if enclosed.any() else out
 
 
 def shave_side(labels):
@@ -452,6 +452,8 @@ def run_pipeline(labels, image, zooms, steps, tongue_prob=None, mirror=None):
     if steps.get("prob_cut") and tongue_prob is not None:
         unsure = (out > 0) & (tongue_prob < steps["prob_cut"])
         out = fill_nearest(np.where(unsure, 0, out), unsure, background=True)
+        if steps.get("sl_cap"):
+            out = sl_cap(out)
     if steps.get("smooth"):
         out = smooth_labels(out, zooms, steps.get("sigma", 1.0))
     if steps.get("genio"):

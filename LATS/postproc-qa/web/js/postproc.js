@@ -149,7 +149,7 @@ export function suplongInferiorClip(labels, dims) {
   if (!isFinite(zmin)) return out;
   const below = new Uint8Array(out.length);
   for (let i = 0; i < out.length; i++) { const z = i % nz; if (out[i] === SUPLONG && z < zmin) { below[i] = 1; out[i] = 0; } }
-  return fillNearest(fillNearest(out, below, dims, SUPLONG), below, dims);
+  return fillNearest(out, below, dims, SUPLONG);
 }
 
 function close2d(m, nx, ny, r) {
@@ -392,7 +392,7 @@ export function genioRules(labels, dims, zooms) {
   const edge = Uint8Array.from(out, (v, i) => { const z = i % nz, y = ((i - z) / nz) % ny, x = Math.floor(i / (ny * nz)); return x === 0 || y === 0 || z === 0 || x === nx - 1 || y === ny - 1 || z === nz - 1; });
   const outside = reach(edge, Uint8Array.from(out, v => (v ? 0 : 1)), dims);
   const enclosed = Uint8Array.from(bad, (b, i) => (b && !outside[i] ? 1 : 0));
-  return enclosed.some(v => v) ? fillNearest(out, enclosed, dims) : out;
+  return enclosed.some(v => v) ? fillNearest(out, enclosed, dims, GENIO) : out;
 }
 
 // The outermost side voxel of vertical and superior longitudinal (background next to it left or right) goes.
@@ -476,6 +476,7 @@ export function runPipeline(labels, image, dims, zooms, steps, tongueProb = null
   if (steps.probCut && tongueProb) {
     const unsure = Uint8Array.from(out, (v, k) => (v > 0 && tongueProb[k] < steps.probCut ? 1 : 0));
     out = fillNearest(Int32Array.from(out, (v, k) => (unsure[k] ? 0 : v)), unsure, dims, -1, true);
+    if (steps.slCap) out = slCap(out, dims);
   }
   if (steps.smooth) out = smoothLabels(out, dims, zooms, steps.sigma ?? 1);
   if (steps.genio) out = genioRules(out, dims, zooms);

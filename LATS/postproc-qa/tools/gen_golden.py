@@ -107,6 +107,7 @@ dump("dark_cut", dc)
 assert (dc[9:15, 8:16, 21:27] == 0).mean() > 0.3 and (dc[DL == 1] == 1).mean() > 0.99, "the cut acts on the lump, ball kept"
 TP = np.where(L > 0, 1.0, 0.0)
 TP[(L > 0) & (np.arange(NX)[:, None, None] < 7)] = 0.5
+TP[10:13, 12:15, :][(L[10:13, 12:15, :] == R.SUPLONG) & (np.arange(NZ) > NZ // 2)] = 0.5
 dump("tongue_prob", TP)
 dump("shave_side", R.shave_side(L))
 assert (R.shave_side(L) != L).any()
@@ -125,14 +126,14 @@ dump("sl_cap", R.sl_cap(C))
 dump("pipeline_gentle", R.run_pipeline(L, img, ZOOMS, {
     "thin": True, "inferior_clip": True, "sl_cap": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0,
     "follow_dorsum": True, "order": True, "smooth": True, "sigma": 1.0, "genio": True, "clean": True}))
-cuts = R.run_pipeline(L, img, ZOOMS, {"inferior_clip": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
+cuts = R.run_pipeline(L, img, ZOOMS, {"inferior_clip": True, "sl_cap": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
                                      "order": True, "dark_sd": 3.0, "prob_cut": 0.99, "smooth": True, "sigma": 1.0, "genio": True, "shave": True, "clean": True}, TP)
 dump("pipeline_cuts", cuts)
 MV = {"move_mm": [1, -2, 1], "move_deg": [3, -4, 2]}
 moved, moved_p = R.move_volumes([L, TP], ZOOMS, R.move_rotation(MV["move_deg"]), MV["move_mm"], R.tongue_centre(L, ZOOMS))
 dump("move_label", moved)
 dump("move_prob", moved_p)
-dump("pipeline_move", R.run_pipeline(L, img, ZOOMS, {"inferior_clip": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
+dump("pipeline_move", R.run_pipeline(L, img, ZOOMS, {"inferior_clip": True, "sl_cap": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
      "order": True, "dark_sd": 3.0, "prob_cut": 0.99, "smooth": True, "sigma": 1.0, "genio": True, "shave": True, "clean": True, **MV}, TP))
 assert ((cuts > 0) & (np.arange(NX)[:, None, None] < 7)).sum() < ((L > 0) & (np.arange(NX)[:, None, None] < 7)).sum() / 2, "unsure side cut"
 

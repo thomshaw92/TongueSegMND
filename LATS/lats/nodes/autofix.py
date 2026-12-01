@@ -50,8 +50,7 @@ def clip_suplong(lab):
     if not len(vert):
         return lab
     below = (lab == SUPLONG) & (np.arange(lab.shape[2]) < vert[:, 2].min())
-    out = fill(lab, below, ban=SUPLONG)
-    return fill(out, below & (out == 0))
+    return fill(lab, below, ban=SUPLONG)
 
 
 def sl_cap(lab):
@@ -126,7 +125,7 @@ def dark_cut(lab, image, k=3.0):
 def smooth(lab, zooms):
     """Smooths the outline by removal only: tongue where the outline blurred by 1 mm is under half goes; the rest keeps its label."""
     keep = ndi.gaussian_filter((lab > 0).astype(np.float32), [1.0 / z for z in zooms]) >= 0.5
-    return np.where(keep & (lab > 0), lab, 0).astype(lab.dtype)
+    return np.where(keep, lab, 0).astype(lab.dtype)
 
 
 def drop_pieces(lab, zooms, labels=LABELS):
@@ -178,7 +177,7 @@ def genio_rules(lab, zooms):
         return lab
     out = np.where(bad, 0, lab).astype(lab.dtype)
     enclosed = bad & ndi.binary_fill_holes(out > 0)
-    return fill(out, enclosed) if enclosed.any() else out
+    return fill(out, enclosed, ban=GENIO) if enclosed.any() else out
 
 
 def shave_side(lab, labels=(VERTICAL, SUPLONG)):
@@ -206,6 +205,7 @@ def autofix(lab, image, zooms, sl_layers=2, il_layers=3, k=2.0, tongue_prob=None
         out = step("dark", dark_cut(out, image, dark_sd), out)
     if prob_cut:
         out = step("prob_cut", fill(out, (out > 0) & (tongue_prob < prob_cut), background=True), out)
+        out = step("cap_after_cut", sl_cap(out), out)
     out = step("smooth", smooth(out, zooms), out)
     out = step("genio", genio_rules(out, zooms), out)
     if shave:
@@ -243,6 +243,7 @@ def _autofix(sst_labels, sst_image, output_dir, sl_layers=2, il_layers=3, k=2.0,
 
     from lats.nodes.autofix import _tongue_n4, autofix
 
+    Path(output_dir).mkdir(parents=True, exist_ok=True)
     li, ii = nib.load(sst_labels), nib.load(sst_image)
     if li.shape[:3] != ii.shape[:3]:
         raise ValueError(f"autofix: labels {li.shape} and template {ii.shape} differ")
@@ -310,10 +311,10 @@ def build_session_fix(config: LatsConfig, lateral: bool) -> pe.MapNode:
     return node
 
 
-def build_autofix(config: LatsConfig) -> pe.Node:
+def build_autofix(config: LatsConfig, name: str = "autofix", output_dir=None) -> pe.Node:
     node = pe.Node(Function(input_names=["sst_labels", "sst_image", "output_dir", "sl_layers", "il_layers", "k", "probs", "prob_cut", "dark_sd", "shave"],
-                            output_names=["fixed_seg"], function=_autofix), name="autofix")
-    node.inputs.output_dir = str(sst_dir(config.output_prefix))
+                            output_names=["fixed_seg"], function=_autofix), name=name)
+    node.inputs.output_dir = str(output_dir or sst_dir(config.output_prefix))
     node.inputs.sl_layers, node.inputs.il_layers, node.inputs.k = config.sl_trim_layers, config.il_trim_layers, config.trim_sd
     node.inputs.prob_cut, node.inputs.dark_sd, node.inputs.shave = config.prob_cut, config.dark_sd, config.side_shave
     return node

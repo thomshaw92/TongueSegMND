@@ -16,7 +16,7 @@ const lab = load('phantom_label');
 const dims = lab.dims;
 const L = Int32Array.from(lab.data);
 const img = Float32Array.from(load('phantom_image').data);
-const CUTS = { inferiorClip: true, slTrim: 2, ilTrim: 3, trimSd: 2, followDorsum: true, order: true, darkSd: 3, probCut: 0.99, smooth: true, sigma: 1, genio: true, shave: true, clean: true };
+const CUTS = { inferiorClip: true, slCap: true, slTrim: 2, ilTrim: 3, trimSd: 2, followDorsum: true, order: true, darkSd: 3, probCut: 0.99, smooth: true, sigma: 1, genio: true, shave: true, clean: true };
 const GENTLE = { thin: true, inferiorClip: true, slCap: true, slTrim: 2, ilTrim: 3, trimSd: 2, followDorsum: true, order: true, smooth: true, sigma: 1, genio: true, clean: true };
 const u8 = (a) => Uint8Array.from(a.map(v => v ? 1 : 0));
 
@@ -211,4 +211,20 @@ test('no midline from an empty label map; no genioglossus offset without a midli
   const c = P.shapeChecks(L, dims, eye, null);
   assert.strictEqual(c.ggOffsetMm, null);
   assert.ok(!P.SHAPE_FLAGS.ggOffsetMm(c.ggOffsetMm));
+});
+
+test('clip and genio rules do not give removed voxels back to the same muscle', () => {
+  const block = (dims, boxes) => {
+    const [, ny, nz] = dims, L = new Int32Array(dims[0] * ny * nz);
+    for (const [x0, x1, y0, y1, z0, z1, v] of boxes)
+      for (let x = x0; x < x1; x++) for (let y = y0; y < y1; y++) for (let z = z0; z < z1; z++) L[(x * ny + y) * nz + z] = v;
+    return L;
+  };
+  const get = (A, dims, x, y, z) => A[(x * dims[1] + y) * dims[2] + z];
+  let dims = [24, 24, 22];
+  const clip = P.suplongInferiorClip(block(dims, [[4, 20, 4, 20, 4, 16, 1], [4, 20, 4, 20, 14, 16, 2], [20, 21, 10, 12, 1, 16, 2]]), dims);
+  for (const y of [10, 11]) for (let z = 1; z < 16; z++) assert.strictEqual(get(clip, dims, 20, y, z), z < 4 ? 0 : 2);
+  dims = [24, 30, 22];
+  const gg = P.genioRules(block(dims, [[4, 20, 4, 13, 4, 16, 1], [4, 20, 13, 22, 4, 16, 2], [10, 14, 6, 20, 6, 12, 4]]), dims, [1, 1, 1]);
+  for (let x = 10; x < 14; x++) for (let y = 6; y < 20; y++) for (let z = 6; z < 12; z++) assert.strictEqual(get(gg, dims, x, y, z), y < 17 ? 4 : 2);
 });
