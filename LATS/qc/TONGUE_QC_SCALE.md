@@ -1,22 +1,17 @@
 # Tongue-QC rating scale
 
-**Source of truth: Shaw et al. 2025, *Computers in Biology and Medicine*,
-"Segmentation of the Human Tongue Musculature Using MRI: Field Guide and Validation in
-Motor Neuron Disease", Supplementary Materials, Appendix One, Table One.**
+The scales are from Shaw et al. 2025, *Computers in Biology and Medicine*, "Segmentation of the
+Human Tongue Musculature Using MRI: Field Guide and Validation in Motor Neuron Disease",
+Supplementary Materials, Appendix One, Table One. The anchors below are copied word for word from
+that table, so that ratings stay comparable with the published work. Grades run from 1 to 5.
 
-The anchors below are that table verbatim. Do not paraphrase them: ratings made against
-reworded anchors are not comparable with the published work. Grades run **1 to 5**; there is
-no 0, because "unusable / tongue not visible" is already grade 1.
+Each scan gets two grades, given independently:
 
-Two independent scales per scan:
+- MRI quality: the image in the tongue region.
+- Seg quality: the 4-label tongue segmentation.
 
-- **MRI quality**: the raw image in the tongue region.
-- **Seg quality**: the 4-label tongue segmentation.
-
-Rate them independently: a segmentation that is as good as a bad image allows still gets its
-own honest seg score; the MRI scale is where the image is penalised.
-
----
+Grade the segmentation against the anatomy even when the image is poor; the MRI grade records the
+image quality.
 
 ## Seg quality (1 to 5)
 
@@ -38,67 +33,53 @@ own honest seg score; the MRI scale is where the image is penalised.
 | **4** | **Good Quality.** Minor errors in image quality are present in one or more of the domains (CNR, SNR, ringing, etc.). However, these do not significantly impair the visibility of the tongue structure. | **Pass** |
 | **5** | **Excellent Quality.** Perfect image quality across all domains, including CNR, SNR, absence of ringing, and other artefacts. The entire tongue is visible, and the image is ideal for segmentation. | **Pass** |
 
-The disposition column is exported as `mri_disposition` / `seg_disposition`, so the exclusion
-rule travels with the ratings instead of being re-derived downstream.
+The ratings file records the disposition of each grade in `mri_disposition` and `seg_disposition`.
 
----
+## Landmarks (from Appendix Two)
 
-## What to look for: landmarks from Appendix Two
+The montage shows six sagittal, six coronal and six axial frames, with the image above and the
+overlay below. Hold `h` to hide the overlay, and press `o` to show outlines instead of filled labels.
 
-The montage shows six frames per plane, sagittal / coronal / axial, with the plain image on
-top and the overlay beneath. Hold **`h`** to blink the overlay off; it is the fastest way to judge
-a boundary. Press **`o`** for outlines instead of fill.
+The label colours are those of the pipeline's QC images. The figures in Appendix Two use other
+colours (yellow for superior longitudinal, green for transverse/vertical).
 
-Label colours follow the **pipeline**, not the paper's figures:
-
-| | Muscle | Colour here |
+| | Muscle | Colour |
 |---|---|---|
 | 1 | vertical / transverse | red |
 | 2 | superior longitudinal | blue |
 | 3 | inferior longitudinal | green |
 | 4 | genioglossus | amber |
 
-> Appendix Two's figures use yellow for superior longitudinal and green for
-> transverse/vertical. This tool matches the container's own `qc.png` instead, so the two are
-> consistent with each other but not with the paper's figure colours.
+- Axial: the superior longitudinal is usually W-shaped, and becomes a larger sheet further up,
+  because the top of the tongue is superior longitudinal only.
+- Coronal: the superior longitudinal and transverse/vertical form an M shape.
+- Sagittal: the superior longitudinal is a band across the top quarter of the tongue, starting at
+  the front of the palate. Its lower border with transverse/vertical is where the band becomes
+  speckled, or where a bright line separates the two. The air in the oral cavity proper, between
+  the tongue and the palate, is not labelled.
+- The inferior longitudinal lies next to the submandibular and sublingual salivary glands and the
+  mylohyoid.
+- The mylohyoid forms the floor of the mouth and is not a tongue muscle, so labelling it is an
+  error. Styloglossus and palatoglossus are not part of the protocol.
 
-Shape cues from the guide, all checkable on these frames:
+## Tooth artefact (`t`)
 
-- **Axial**: the superior longitudinal typically shows a **"W" shape**, becoming a larger
-  sheet as you move superiorly, since the top of the tongue is superior longitudinal alone.
-- **Coronal**: look for the **"M" shape** of the superior longitudinal and transverse/vertical.
-- **Sagittal**: superior longitudinal is a band across the top quarter of the tongue,
-  beginning at the anterior-most portion of the palate. The transition to transverse/vertical
-  below is where the band becomes speckled, or a bright line separates them. The air void of
-  the oral cavity proper, between tongue and palate, **should not be labelled**.
-- The **inferior longitudinal** lies alongside the submandibular and sublingual salivary
-  glands and the mylohyoid.
-- The **mylohyoid** forms the floor of the mouth and is *not* a tongue muscle; labelling it
-  is an error. Styloglossus and palatoglossus are deliberately outside the protocol.
+Dental and orthodontic metal (fillings, crowns, brackets) causes a signal void with a bright rim,
+distortion of the nearby tongue border, and signal loss along the dental arch. It is usually
+clearest on axial and coronal frames.
 
----
-
-## Tooth artefact (press `t`)
-
-Dental and orthodontic metal (fillings, crowns, brackets) produces a signal void with a bright
-rim, geometric distortion of the adjacent tongue border, and dropout following the dental arch.
-It is most obvious on axial and coronal.
-
-`t` is a **separate axis from the two scales**. Still grade MRI and Seg on what you actually
-see; `t` records the *cause*, so it can be excluded later. After the second grade lands you get
+Press `t` to record a tooth artefact. The MRI and Seg grades still describe what you see; the `t`
+flag records the cause, so these scans can be excluded later. After the second grade, the app asks
 two questions:
 
-1. **Volume affected?** Yes if the artefact makes the segmentation include or omit tissue.
-2. **Shape affected?** Yes if it distorts the tongue border or its left/right symmetry, even
-   where the volume looks about right.
+1. Volume affected? Yes if the artefact makes the segmentation include or miss tissue.
+2. Shape affected? Yes if it distorts the tongue border or its left/right symmetry, even if the
+   volume looks right.
 
-These export as independent columns, so a scan can be dropped from the volume analysis and kept
-for the shape analysis, or the reverse.
+The two answers are separate columns, so a scan can be excluded from the volume analysis and kept
+for the shape analysis, or the other way round.
 
----
+## Borderline cases
 
-## When in doubt
-
-Score the **worst** defect you can see, not the average. If you are torn between two grades,
-take the lower one and leave a note (`n`); a note costs seconds and makes the borderline cases
-adjudicable later.
+Grade the worst error you can see, not the average. If you are unsure between two grades, give the
+lower one and add a note (`n`).

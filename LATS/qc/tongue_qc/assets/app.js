@@ -248,7 +248,7 @@
     } : blankRec();
   }
 
-  function stamp(r) { r.rated_at = isBlank(r) ? '' : nowISO(); r.rater = isBlank(r) ? '' : (r.rater || raterName()); }
+  function stamp(r) { r.rated_at = isBlank(r) ? '' : nowISO(); r.rater = isBlank(r) ? '' : (raterName() || r.rater); }
 
   function pushUndo(id, prev) {
     if (undoSuspended) return;
@@ -258,6 +258,7 @@
 
   /* Ctrl/Cmd+Z: revert the most recent mutation and jump to its scan. */
   function undoLastMutation() {
+    cancelAdvance();
     var m = undoStack.pop();
     if (!m) { setStatus('warn', 'Nothing left to undo.'); return; }
     undoSuspended = true;
@@ -268,7 +269,10 @@
     }
     recount();
     var i = INDEX_BY_ID.get(m.id);
-    if (i !== undefined && i !== idx) go(i); else { renderRatings(); renderProgress(); }
+    if (i !== undefined && i !== idx) go(i);
+    var s = cur(), r = (s && records.get(s.scan_id)) || blankRec();
+    setFocus(r.mri !== null && r.seg === null ? 'seg' : 'mri');
+    renderProgress();
     setStatus('ok', 'Restored ' + m.id + ' · ' + undoStack.length + ' step(s) left.');
   }
 
@@ -627,6 +631,8 @@
       flushNotes();
       notesScanId = s ? s.scan_id : null;
       nt.value = r.notes || '';
+    } else if (document.activeElement !== nt) {
+      nt.value = r.notes || '';
     }
 
     $('counter').textContent = (SCANS.length ? idx + 1 : 0) + ' / ' + SCANS.length;
@@ -737,7 +743,7 @@
     renderRatings();
     renderProgress();
     if (finished && settings.autoAdvance && rec.mri !== null && rec.seg !== null) {
-      advanceTimer = setTimeout(function () { advanceTimer = null; go(idx + 1); }, ADVANCE_MS);
+      advanceTimer = setTimeout(function () { advanceTimer = null; if (idx < SCANS.length - 1) go(idx + 1); else nextUnrated(); }, ADVANCE_MS);
     }
   }
 
@@ -839,7 +845,7 @@
       if (rec.tooth && rec.mri !== null) toothStep = 'vol';
       renderRatings();
       if (!rec.tooth && settings.autoAdvance && rec.mri !== null) {
-        advanceTimer = setTimeout(function () { advanceTimer = null; go(idx + 1); }, ADVANCE_MS);
+        advanceTimer = setTimeout(function () { advanceTimer = null; if (idx < SCANS.length - 1) go(idx + 1); else nextUnrated(); }, ADVANCE_MS);
       }
     }
     renderRatings();
@@ -1091,8 +1097,9 @@
       var clash = !!existing && ['mri', 'seg', 'notes', 'tooth', 'toothVol', 'toothShape'].some(function (k) {
         return flat(existing[k]) !== flat(inc[k]);
       });
-      if (clash) conflicts++;
-      pending.push({ id: id, rec: inc, clash: clash });
+      var older = clash && !!opts.newer && !(inc.rated_at > (existing.rated_at || ''));
+      if (clash && !opts.newer) conflicts++;
+      pending.push({ id: id, rec: inc, clash: clash, older: older });
     }
 
     var overwrite = true;
@@ -1106,7 +1113,7 @@
     undoSuspended = true;             // a bulk import must not flood the stack
     try {
       pending.forEach(function (p) {
-        if (p.clash && !overwrite) { skipped++; return; }
+        if (p.older || (p.clash && !overwrite)) { skipped++; return; }
         var rec = normRec(p.rec);
         if (!rec.rated_at) rec.rated_at = nowISO();
         writeRec(p.id, rec);
@@ -1154,14 +1161,10 @@
   }
 
   function degrade(why) {
-    if (tier === 'server') {
-      tier = fsHandle ? 'fs' : 'download';
-    } else if (tier === 'fs') {
-      tier = 'download';
-      fsHandle = null;
-    }
+    tier = 'download';
+    fsHandle = null;
     setTierLabel();
-    setStatus('err', why + '; dropped to ' + (tier === 'fs' ? 'file handle' : 'download fallback') + '.');
+    setStatus('err', why + '; dropped to download fallback.');
   }
 
   function scheduleCheckpoint() {
@@ -1187,7 +1190,8 @@
         done();
       }).catch(function (err) {
         ckDirty = true;
-        degrade('server save failed (' + err.message + ')');
+        setStatus('err', 'server save failed (' + err.message + '); not on disk yet, retrying in 5 s.');
+        setTimeout(scheduleCheckpoint, 5000);
         done();
       });
       return;
@@ -1294,11 +1298,11 @@
     };
     attempt(0).then(function (text) {
       if (!text || text.indexOf('scan_id') < 0) throw new Error('empty');
-      var res = importCSV(text);
+      var res = importCSV(text, { newer: true });
       resetSessionCounters();
       ckDirty = !!had || ckPending;
       setStatus('ok', (had ? 'merged ' : 'resumed ') + res.applied + ' rating(s) from the CSV on disk' +
-        (res.skipped ? ' \u00b7 kept ' + res.skipped + ' differing rating(s) from this browser' : '') +
+        (res.skipped ? ' \u00b7 kept ' + res.skipped + ' newer rating(s) from this browser' : '') +
         (res.unknown ? ' \u00b7 ' + res.unknown + ' unknown scan_id(s) ignored' : ''));
     }).catch(function () {
       setStatus('idle', 'server mode \u00b7 saving starts with your first rating');
@@ -1631,6 +1635,7 @@
       notesTimer = setTimeout(function () { notesTimer = null; flushNotes(); }, NOTES_DEBOUNCE_MS);
     });
     $('notes').addEventListener('blur', flushNotes);
+    $('notes').addEventListener('focus', cancelAdvance);
 
     $('opacity').addEventListener('input', function () {
       settings.opacity = parseInt($('opacity').value, 10);
@@ -1737,7 +1742,7 @@
     });
     window.addEventListener('beforeunload', function () {
       flushNotes();
-      if (ckTimer !== null) { clearTimeout(ckTimer); ckTimer = null; runCheckpoint(false, true); }
+      if (ckTimer !== null || ckDirty) { clearTimeout(ckTimer); ckTimer = null; runCheckpoint(false, true); }
     });
   }
 

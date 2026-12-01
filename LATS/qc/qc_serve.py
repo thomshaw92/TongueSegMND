@@ -159,6 +159,16 @@ class QCRequestHandler(http.server.SimpleHTTPRequestHandler):
     def _send_json(self, code: int, obj: dict[str, Any]) -> None:
         self._send_bytes(code, CONTENT_TYPES[".json"], json.dumps(obj).encode("utf-8"))
 
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        port = self.server.server_address[1]
+        if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            self.close_connection = True
+            self._send_json(403, {"ok": False, "error": "unexpected Host header"})
+            return False
+        return True
+
     # endpoints
     def do_GET(self) -> None:  # noqa: N802  (stdlib naming)
         try:
@@ -207,6 +217,10 @@ class QCRequestHandler(http.server.SimpleHTTPRequestHandler):
         self._send_bytes(200, CONTENT_TYPES[".csv"], data)
 
     def _api_save(self) -> None:
+        if self.headers.get_content_type() != "text/csv":
+            self.close_connection = True
+            self._send_json(415, {"ok": False, "error": "Content-Type must be text/csv"})
+            return
         raw = self._read_body()
         if raw is None:
             return  # _read_body already answered with a 400

@@ -35,6 +35,7 @@ _SPACES = ("auto", "native", "template")
 
 # Rule 1: an explicit session token, e.g. ``sub-004_ses-02`` or ``ABC_ses3``.
 _SES_RE = re.compile(r"(?P<sub>.+?)_ses-?(?P<n>\d+)", re.IGNORECASE)
+_SES_LABEL_RE = re.compile(r"(?P<sub>.+?)_ses-(?P<lab>[0-9A-Za-z]+)", re.IGNORECASE)
 # Rule 2: a bare one- or two-digit suffix, e.g. ``ABC123_2``; ``ABC_123`` is not split.
 _NUM_SUFFIX_RE = re.compile(r"(?P<sub>.+?)_(?P<n>\d{1,2})$")
 # A session-only directory name, prefixed with its parent's to make a unique scan_id.
@@ -75,6 +76,10 @@ def parse_ids(name: str) -> tuple[str, str]:
     if m:
         return m.group("sub"), f"ses-{int(m.group('n')):02d}"
 
+    m = _SES_LABEL_RE.match(stem)
+    if m:
+        return m.group("sub"), f"ses-{m.group('lab')}"
+
     m = _NUM_SUFFIX_RE.match(stem)
     if m:
         return m.group("sub"), f"ses-{int(m.group('n')):02d}"
@@ -92,6 +97,8 @@ def _listing(path: Path) -> tuple[set[str], list[str]] | None:
     try:
         with os.scandir(path) as it:
             for entry in it:
+                if entry.name.startswith("._"):
+                    continue
                 try:
                     if entry.is_dir():
                         dirs.append(entry.name)

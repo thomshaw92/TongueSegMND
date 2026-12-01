@@ -24,6 +24,10 @@ PARSE_ID_CASES: list[tuple[str, tuple[str, str]]] = [
     ("sub-004_ses-2", ("sub-004", "ses-02")),
     ("sub-004_SES-3", ("sub-004", "ses-03")),
     ("sub-004_ses02", ("sub-004", "ses-02")),
+    ("sub-01_ses-M00", ("sub-01", "ses-M00")),
+    ("sub-01_ses-baseline", ("sub-01", "ses-baseline")),
+    ("sub-01_ses-baseline_T1w.nii.gz", ("sub-01", "ses-baseline")),
+    ("sub-01_ses-001", ("sub-01", "ses-01")),
     # Rule 1 wins over rule 2.
     ("ABC_2_ses-03", ("ABC_2", "ses-03")),
     # Rule 3: no match at all.
@@ -391,3 +395,14 @@ def test_read_postprocess_missing_file_returns_empty(
     d = scan_dir_factory("NOJSON1_1", with_postprocess=False)
     (scan,), _ = find_scans(d)
     assert read_postprocess(scan) == {}
+
+
+def test_letter_session_folders_and_appledouble_files(tmp_path: Path) -> None:
+    root = tmp_path / "study"
+    for ses in ("ses-baseline", "ses-M12"):
+        d = build_scan_dir(root / "sub-01" / ses)
+        (d / "._image_T1w.nii.gz").write_bytes(b"\x00\x05\x16\x07")
+    scans, skipped = find_scans(root)
+    assert sorted((s.scan_id, s.sub, s.ses) for s in scans) == [
+        ("sub-01_ses-M12", "sub-01", "ses-M12"), ("sub-01_ses-baseline", "sub-01", "ses-baseline")]
+    assert not skipped
