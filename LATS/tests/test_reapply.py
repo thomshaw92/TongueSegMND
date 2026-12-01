@@ -9,7 +9,7 @@ import pytest
 from test_bands import _fake_run
 from test_workflow import _finished_run, _qa_labels
 
-from lats.reapply import prepare_reapply, write_applied
+from lats.reapply import prepare_reapply, reuse_files, write_applied
 
 INCLUDE = {"status": "done", "decision": "include"}
 
@@ -58,3 +58,22 @@ def test_band_profiles_are_recomputed_after_a_reapply(tmp_path):
     write_applied(cfg, read)
     assert sorted(p.name for p in (out / "stats").glob("bands_*")) == ["bands_ap10.csv", "bands_si4.csv"]
     assert rows("bands_si4.csv") > 1
+
+
+def test_a_failed_band_profile_leaves_the_run_unmarked(tmp_path):
+    cfg = _finished_run(tmp_path)
+    cfg = dataclasses.replace(cfg, qa_labels=_qa_labels(tmp_path, INCLUDE))
+    out = cfg.output_prefix
+    (out / "stats/bands_ap10.csv").write_text("from before the QA")
+    read = prepare_reapply(cfg)
+    (out / "stats").mkdir()
+    (out / "stats/volumes.csv").write_text("x")
+    with pytest.raises(ValueError, match="not marked as re-applied"):
+        write_applied(cfg, read)
+    assert not (out / "qa_applied.json").exists(), "the HPC task would skip this run as done"
+
+
+def test_linear_registrations_have_no_warps(tmp_path):
+    cfg = _finished_run(tmp_path)
+    assert all(reuse_files(dataclasses.replace(cfg, reg_transform=t))["warp"] == ["", ""] for t in "tra")
+    assert reuse_files(cfg)["warp"][0].name == "tp00_1Warp.nii.gz"

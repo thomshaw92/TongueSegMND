@@ -9,7 +9,7 @@ from .nodes.autofix import build_autofix, build_session_fix
 from .nodes.jacobian import build_jacobian
 from .nodes.lateralise import build_lateralise
 from .nodes.preprocess import build_preprocess
-from .nodes.prior import build_refine, build_register_atlas, build_warp_priors
+from .nodes.prior import build_atlas_step
 from .nodes.qc import build_qc
 from .nodes.register import build_register, build_warp_labels
 from .nodes.segment import build_prep_crop, build_segment
@@ -18,7 +18,7 @@ from .nodes.sst import build_publish_sst, build_single_session_sst, build_sst
 from .nodes.stats import build_aggregate, build_stats
 from .reapply import build_reuse, qa_midline
 from .utils.labels import write_labels_file
-from .utils.paths import intermediate_dir, labels_path, lateral_labels_dir, nipype_base_dir
+from .utils.paths import intermediate_dir, labels_path, lateral_labels_dir, nipype_base_dir, sst_dir
 
 
 def build_workflow(config: LatsConfig) -> pe.Workflow:
@@ -63,26 +63,28 @@ def build_workflow(config: LatsConfig) -> pe.Workflow:
         segment = build_segment(config)
         wf.connect(publish, "template", segment, "template")
 
-        # atlas-prior refinement (opt-in)
+        sst_labels_source, probs_source = (segment, "sst_segmentation"), (segment, "sst_probs")
         if config.prior_refine:
-            reg_atlas = build_register_atlas(config)
-            warp_priors = build_warp_priors(config)
-            refine = build_refine(config)
-            wf.connect(segment, "sst_segmentation", reg_atlas, "dl_seg")
-            wf.connect(segment, "sst_segmentation", warp_priors, "sst_seg")
-            wf.connect(reg_atlas, "reg_prefix", warp_priors, "reg_prefix")
-            wf.connect(segment, "sst_segmentation", refine, "dl_seg")
-            wf.connect(warp_priors, "warped_priors", refine, "warped_priors")
-            wf.connect(segment, "sst_probs", refine, "dl_probs")
-            sst_labels_source = (refine, "refined_seg")
-        else:
-            sst_labels_source = (segment, "sst_segmentation")
+            atlas = build_atlas_step(config)
+            if config.autofix:
+                network_fix = build_autofix(config, "autofix_network", sst_dir(config.output_prefix) / "network")
+                wf.connect(segment, "sst_segmentation", network_fix, "sst_labels")
+                wf.connect(publish, "template", network_fix, "sst_image")
+                if config.prob_cut:
+                    wf.connect(segment, "sst_probs", network_fix, "probs")
+                wf.connect(network_fix, "fixed_seg", atlas, "net_seg")
+            else:
+                wf.connect(segment, "sst_segmentation", atlas, "net_seg")
+            wf.connect(publish, "template", atlas, "sst")
+            wf.connect(segment, "sst_segmentation", atlas, "dl_seg")
+            wf.connect(segment, "sst_probs", atlas, "dl_probs")
+            sst_labels_source, probs_source = (atlas, "refined_seg"), (atlas, "refined_probs")
         if config.autofix:
             autofix = build_autofix(config)
-            wf.connect(sst_labels_source[0], sst_labels_source[1], autofix, "sst_labels")
+            wf.connect(*sst_labels_source, autofix, "sst_labels")
             wf.connect(publish, "template", autofix, "sst_image")
             if config.prob_cut:
-                wf.connect(segment, "sst_probs", autofix, "probs")
+                wf.connect(*probs_source, autofix, "probs")
             sst_labels_source = (autofix, "fixed_seg")
 
         # SST -> each cropped session

@@ -42,6 +42,11 @@ def test_one_tongue_and_clip():
     lab[8:12, 8:12, 3] = 2
     out = clip_suplong(lab)
     assert not (out[:, :, :4] == 2).any() and (out[8:12, 8:12, 3] > 0).all()
+    lab = tongue()
+    lab[20, 10:12, 1:16] = 2
+    out = clip_suplong(lab)
+    assert not out[20, 10:12, 1:4].any(), "superior longitudinal below vertical touching no other muscle is removed"
+    assert (out[20, 10:12, 4:16] == 2).all()
 
 
 def test_cap_fills_gaps_in_superior_longitudinal_not_its_edge():
@@ -103,21 +108,26 @@ def test_flags(tmp_path):
     sst, stats = cfg.output_prefix / "sst", cfg.output_prefix / "stats"
     sst.mkdir(parents=True)
     stats.mkdir()
-    (sst / "prior_refine.json").write_text(json.dumps({"dl_foreground_voxels": 1000, "refined_foreground_voxels": 880}))
+    (sst / "prior_refine.json").write_text(json.dumps({"atlases_kept": 23}))
     lab = tongue()
     lab[5:8, 6:12, 5:9] = 1
     nib.save(nib.Nifti1Image(lab.astype(np.uint8), np.eye(4)), str(sst / "sst_seg_autofix.nii.gz"))
+    net = lab.copy()
+    net[20:22, 4:20, 4:16], net[4:6, 4:20, 14:16] = 1, 0
+    (sst / "network").mkdir()
+    nib.save(nib.Nifti1Image(net.astype(np.uint8), np.eye(4)), str(sst / "network" / "sst_seg_autofix.nii.gz"))
     (stats / "volumes.csv").write_text("timepoint,label_id,seg_jac_pct_diff\n0,0,6.0\n1,0,1.5\n")
     (stats / "longitudinal.csv").write_text("timepoint,label_id,jac_pct_change\n0,0,0.0\n1,0,12.0\n")
     r = write_flags(cfg)
-    assert r["flags"] == ["prior_removed", "il_sides", "seg_jac_tp00", "tongue_change_tp01"]
+    assert r["flags"] == ["il_sides", "seg_jac_tp00", "tongue_change_tp01"]
+    assert (r["values"]["atlas_removed_cm3"], r["values"]["atlas_added_cm3"], r["values"]["atlases_kept"]) == (0.38, 0.06, 23)
     assert r["values"]["cap_coverage_pct"] == 100.0 and r["values"]["crop_edge_voxels"] == 0
     assert json.loads((cfg.output_prefix / "qc/flags.json").read_text())["flags"] == r["flags"]
     qa = LatsConfig(output_prefix=cfg.output_prefix, timepoints=cfg.timepoints, prior_refine=True, qa_labels=sst / "sst_seg_autofix.nii.gz")
     (cfg.output_prefix / "pre_qa").mkdir()
     for used in (False, True):
         (cfg.output_prefix / "pre_qa/lats_run.json").write_text(json.dumps({"prior_refine": used}))
-        assert ("prior_removed" in write_flags(qa)["flags"]) is used, "a re-apply follows the original run's --prior-refine"
+        assert ("atlas_removed_cm3" in write_flags(qa)["values"]) is used, "a re-apply follows the original run's --prior-refine"
 
 
 def test_asymmetric_flag(tmp_path):
@@ -209,6 +219,13 @@ def test_genioglossus_rules_remove_it_from_the_side_and_top_only():
     assert not out[1:4, 8:12, 5:12].any() and not out[6:8, 9:11, 16:18].any(), "side column and lump on top removed"
     assert (out[11:13, 9:11, 14] == 2).all(), "enclosed voxels go to their neighbours"
     assert (out[10:14, 6:14, 5:12] == 4).all(), "genioglossus core kept"
+    lab = np.zeros((24, 30, 22), np.int16)
+    lab[4:20, 4:13, 4:16] = 1
+    lab[4:20, 13:22, 4:16] = 2
+    lab[10:14, 6:20, 6:12] = 4
+    out = genio_rules(lab, (1, 1, 1))
+    assert (out[10:14, 17:20, 6:12] == 2).all(), "removed genioglossus is not given back to genioglossus"
+    assert (out[10:14, 6:17, 6:12] == 4).all()
 
 
 def test_dark_cut_removes_only_thick_dark_tongue_joined_to_the_outside():
@@ -273,3 +290,20 @@ def test_flags_read_the_labels_this_run_made(tmp_path):
     import dataclasses
     assert template_labels(cfg).name == "sst_seg_autofix.nii.gz"
     assert template_labels(dataclasses.replace(cfg, autofix=False)).name == "sst_seg.nii.gz", "not a stale autofix file"
+
+
+def test_the_cap_is_restored_after_the_probability_cut_as_in_the_qa_app():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "postproc-qa" / "reference"))
+    import postproc_ref as R
+    lab = tongue()
+    img = 0.3 + 0.7 * (lab > 0)
+    prob = np.where(lab > 0, 0.999, 0.1)
+    prob[10:13, 10:13, 14:16] = 0.5
+    out, changed = autofix(lab, img, (1, 1, 1), tongue_prob=prob, prob_cut=0.99)
+    patch = out[10:13, 10:13]
+    top = np.take_along_axis(patch, (patch.shape[2] - 1 - np.argmax(patch[..., ::-1] > 0, 2))[..., None], 2)
+    assert changed["prob_cut"] > 0 and changed["cap_after_cut"] > 0 and (top == 2).all(), "superior longitudinal back on top"
+    steps = {"inferior_clip": True, "sl_cap": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
+             "order": True, "dark_sd": 3.0, "prob_cut": 0.99, "smooth": True, "sigma": 1.0, "genio": True,
+             "shave": True, "clean": True}
+    assert (R.run_pipeline(lab.astype(np.int32), img, (1, 1, 1), steps, tongue_prob=prob) == out).all()

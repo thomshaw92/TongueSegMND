@@ -10,7 +10,7 @@ output/
 slurm-*.out
 *.sif
 
-# imaging data (LATS/.gitignore keeps the atlas prior assets)
+# imaging data (LATS/.gitignore keeps the atlases)
 *.nii
 *.nii.gz
 

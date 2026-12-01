@@ -62,14 +62,12 @@ def check_dependencies(config) -> list[str]:
             problems.append(f"input image not found: {tp.image}")
 
     if config.prior_refine and not config.qa_labels:
+        from .nodes.prior import atlas_ids
+        if config.modality != "T1w":
+            problems.append(f"--prior-refine needs T1w images (the atlases are T1w), not {config.modality}")
         if not config.atlas_dir:
             problems.append("--prior-refine needs --atlas-dir")
-        else:
-            ad = Path(config.atlas_dir)
-            needed = ["atlas_foreground.nii.gz"] + \
-                     [f"atlas_prob_{k}.nii.gz" for k in (1, 2, 3, 4)]
-            for f in needed:
-                if not (ad / f).is_file():
-                    problems.append(f"missing in --atlas-dir: {f}")
+        elif not atlas_ids(config.atlas_dir):
+            problems.append(f"no atlases (<id>_T1w.nii.gz with <id>_labels.nii.gz) in --atlas-dir {config.atlas_dir}")
 
     return problems

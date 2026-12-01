@@ -82,10 +82,13 @@ def _build_parser() -> argparse.ArgumentParser:
     reg.add_argument("--reg-transform", default="s",
                      help="antsRegistrationSyN.sh -t for SST->timepoint")
 
-    pri = p.add_argument_group("atlas-prior refinement (FreeSurfer-aseg style)")
+    pri = p.add_argument_group("template labels")
     pri.add_argument("--prior-refine", action="store_true",
-                     help="refine the SST segmentation with the probabilistic "
-                          "tongue atlas (DL = likelihood, atlas = spatial prior)")
+                     help="atlas step (T1w only): register the manually labelled atlas tongues to the template and "
+                          "label each voxel by the network's probabilities, tempered (T 1.5), times the atlases' votes; "
+                          "can add and remove tongue. An atlas that misses the network tongue (Dice < 0.5) is registered "
+                          "again from the network tongue's centre, and left out if it still misses. Needs a segmenter "
+                          "that supports --save-probs")
     pri.add_argument("--no-autofix", dest="autofix", action="store_false",
                      help="skip the automatic template and session fixes (clip, tongue N4 and intensity "
                           "trims, smoothing, stray pieces, one connected tongue)")
@@ -106,33 +109,8 @@ def _build_parser() -> argparse.ArgumentParser:
     pri.add_argument("--atlas-dir", type=Path,
                      default=(Path(os.environ["LATS_ATLAS_DIR"])
                               if os.environ.get("LATS_ATLAS_DIR") else None),
-                     help="directory with atlas_foreground.nii.gz and "
-                          "atlas_prob_{1..4}.nii.gz (defaults to $LATS_ATLAS_DIR)")
-    pri.add_argument("--atlas-reg-transform", default="s",
-                     help="antsRegistrationSyN.sh -t for atlas->tongue "
-                          "('s' SyN recommended; affine alone collapses)")
-    pri.add_argument("--atlas-reg-downsample-mm", type=float, default=1.0,
-                     help="resolution for the atlas->tongue registration "
-                          "(a spatial prior needs no sub-mm precision)")
-    pri.add_argument("--prior-weight", type=float, default=0.3,
-                     help="weight on log-prior vs the DL likelihood; small values "
-                          "only bite at boundaries (MND-safe default)")
-    pri.add_argument("--prior-likelihood-smooth-mm", type=float, default=1.5,
-                     help="Gaussian smoothing (mm) of the DL likelihood before "
-                          "combining; larger gives the atlas prior more say near "
-                          "boundaries")
-    pri.add_argument("--debris-prior-threshold", type=float, default=0.05,
-                     help="DL-foreground voxels with total prior below this are "
-                          "removed as out-of-anatomy debris")
-    pri.add_argument("--prior-dilate-mm", type=float, default=0.0,
-                     help="grow the DL-foreground candidate region before "
-                          "refinement. 0 (default) forbids the prior from adding "
-                          "tissue the DL did not find -- keeps atrophy visible")
-    pri.add_argument("--prior-probs", action="store_true",
-                     help="use the network's softmax probabilities as the "
-                          "likelihood (a proper Bayesian posterior) instead of a "
-                          "smoothed one-hot of the hard labels. Requires a segmenter "
-                          "that supports --save-probs")
+                     help="directory with the atlases, <id>_T1w.nii.gz and <id>_labels.nii.gz "
+                          "(defaults to $LATS_ATLAS_DIR)")
 
     qa = p.add_argument_group("QA")
     qa.add_argument("--qa-labels", type=Path, default=None,
@@ -226,13 +204,6 @@ def _config_from_args(args) -> LatsConfig:
         side_shave=args.side_shave,
         # absolute, because Nipype runs each node in its own working directory
         atlas_dir=args.atlas_dir.resolve() if args.atlas_dir else None,
-        atlas_reg_transform=args.atlas_reg_transform,
-        atlas_reg_downsample_mm=args.atlas_reg_downsample_mm,
-        prior_weight=args.prior_weight,
-        prior_likelihood_smooth_mm=args.prior_likelihood_smooth_mm,
-        debris_prior_threshold=args.debris_prior_threshold,
-        prior_dilate_mm=args.prior_dilate_mm,
-        prior_use_probs=args.prior_probs,
     )
 
 
@@ -284,7 +255,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {config.output_prefix} has been through QA (qa_applied.json or pre_qa/); "
               "write a full run to a new -o", file=sys.stderr)
         return 1
-    if not (args.check_deps or config.qa_labels or args.overwrite) and (config.output_prefix / "stats" / "volumes.csv").is_file():
+    if not (args.check_deps or config.qa_labels or args.overwrite) and (config.output_prefix / "qc" / "flags.json").is_file():
         print(f"error: {config.output_prefix} already holds a finished LATS run; pass --overwrite to delete its "
               "outputs and run again, or use a new -o", file=sys.stderr)
         return 1
@@ -329,10 +300,18 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     elif args.overwrite:
         from .utils import paths as P
-        for f in (P.manifest_path, P.labels_path, P.sst_dir, P.labels_dir, P.lateral_labels_dir, P.jacobian_dir, P.stats_dir,
+        for f in (P.manifest_path, P.sst_dir, P.labels_dir, P.lateral_labels_dir, P.jacobian_dir, P.stats_dir,
                   P.qc_dir, P.shape_dir, P.intermediate_dir, P.nipype_base_dir):
             p = f(config.output_prefix)
             shutil.rmtree(p) if p.is_dir() else p.unlink(missing_ok=True)
+    if not config.qa_labels:
+        from .utils.paths import sst_dir
+        sd = sst_dir(config.output_prefix)
+        if not config.prior_refine:
+            for n in ("sst_seg_refined.nii.gz", "sst_seg_atlas_probs.nii.gz", "atlas_votes.nii.gz", "prior_refine.json"):
+                (sd / n).unlink(missing_ok=True)
+        if not (config.prior_refine and config.autofix):
+            shutil.rmtree(sd / "network", ignore_errors=True)
     config.output_prefix.mkdir(parents=True, exist_ok=True)
     _write_manifest(config)
 

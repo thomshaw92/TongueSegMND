@@ -14,5 +14,5 @@ out_*/
 *.nii
 *.nii.gz
 
-# Keep the atlas prior assets, needed at runtime.
+# Keep the atlases, needed at runtime.
 !atlas-assets/*.nii.gz

@@ -13,7 +13,7 @@ from .nodes.autofix import GENIO, INFLONG, SUPLONG
 from .utils.geometry import ants_affine_ras
 from .utils.paths import intermediate_dir, qc_dir, reg_dir, sst_dir, stats_dir
 
-LIMITS = {"prior_removed_pct": 8.0, "cap_coverage_pct": 90.0, "il_side_ratio": 0.5, "gg_offset_mm": 3.0,
+LIMITS = {"cap_coverage_pct": 90.0, "il_side_ratio": 0.5, "gg_offset_mm": 3.0,
           "unpaired_pct": 3.0, "tongue_change_pct": 10.0, "seg_jac_pct_diff": 5.0,
           "tongue_in_scan": 0.99}
 
@@ -76,10 +76,16 @@ def write_flags(config: LatsConfig) -> dict:
     refined = json.loads(run.read_text())["prior_refine"] if config.qa_labels and run.is_file() else config.prior_refine
     if refined and prior.is_file():
         p = json.loads(prior.read_text())
-        values["prior_removed_pct"] = round(100.0 * (p["dl_foreground_voxels"] - p["refined_foreground_voxels"])
-                                            / max(p["dl_foreground_voxels"], 1), 2)
-        if values["prior_removed_pct"] > LIMITS["prior_removed_pct"]:
-            flags.append("prior_removed")
+        values["atlases_kept"] = p.get("atlases_kept")
+        flags += [f for f, key in (("atlas_failed", "atlas_failed"), ("atlas_retried", "atlases_retried"),
+                                   ("atlas_dropped", "atlases_dropped")) if p.get(key)]
+    final, network = sst_dir(out) / "sst_seg_autofix.nii.gz", sst_dir(out) / "network" / "sst_seg_autofix.nii.gz"
+    if refined and final.is_file() and network.is_file():
+        fin, ref = (np.rint(np.asanyarray(nib.load(str(f)).dataobj)) > 0 for f in (final, network))
+        if fin.shape == ref.shape:
+            cm3 = float(np.prod(nib.load(str(final)).header.get_zooms()[:3])) / 1000
+            values["atlas_removed_cm3"] = round(float((ref & ~fin).sum()) * cm3, 2)
+            values["atlas_added_cm3"] = round(float((fin & ~ref).sum()) * cm3, 2)
     path = template_labels(config)
     if path is not None:
         img = nib.as_closest_canonical(nib.load(str(path)))

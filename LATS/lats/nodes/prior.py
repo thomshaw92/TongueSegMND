@@ -1,4 +1,4 @@
-"""Atlas-prior refinement of the SST segmentation (see ``lats.utils.prior``)."""
+"""Atlas step: the OSF manual tongues registered to the SST and combined with the network (``lats.utils.prior``)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -9,218 +9,138 @@ from nipype.pipeline import engine as pe
 from ..config import LatsConfig
 from ..utils.paths import sst_dir
 
-# Foreground ids in prior-channel order; must match the tongue model's labels.
-FG_IDS = (1, 2, 3, 4)
+
+def atlas_ids(atlas_dir) -> list[str]:
+    return sorted(p.name[:-len("_T1w.nii.gz")] for p in Path(atlas_dir).glob("*_T1w.nii.gz")
+                  if not p.name.startswith("._") and (p.parent / p.name.replace("_T1w.", "_labels.")).is_file())
 
 
-def _register_atlas_to_tongue(
-    dl_seg: str, atlas_foreground: str, transform: str, reg_downsample_mm: float,
-    threads: int, output_dir: str,
-) -> str:
-    """Register the atlas tongue to the DL tongue. Returns the transform prefix."""
+def _atlas_step(sst: str, dl_seg: str, net_seg: str, dl_probs: str, atlas_dir: str, output_dir: str,
+                temperature: float = 1.5, min_dice: float = 0.5) -> tuple[str, str, str]:
+    """Registers every atlas to the SST from an identity start. An atlas whose tongue overlaps the network tongue
+    (net_seg) at Dice below min_dice is registered again from the network tongue's centre, and left out if still below.
+    The kept atlases' labels are votes for tempered Bayes. If fewer than half the atlases are kept, the network's own
+    labels and probabilities (dl_seg, dl_probs) pass through and the run is marked atlas_failed.
+    Returns (refined_seg, refined_probs, report_json)."""
+    import json
     import os
+    import shutil
     import subprocess
+    import tempfile
+    from concurrent.futures import ThreadPoolExecutor
     from pathlib import Path as _P
 
     import nibabel as nib
     import numpy as np
     from scipy import ndimage
 
-    od = _P(output_dir)
-    od.mkdir(parents=True, exist_ok=True)
-    prefix = od / "atlas2tongue_"
-    for stale in ("1Warp.nii.gz", "1InverseWarp.nii.gz"):
-        _P(f"{prefix}{stale}").unlink(missing_ok=True)
-    env = dict(os.environ)
-    env["ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS"] = str(threads)
+    from lats.nodes.prior import atlas_ids
+    from lats.utils.prior import tempered_bayes
 
-    # Build the driver: smoothed largest connected component of the DL fg.
-    seg_img = nib.load(dl_seg)
-    d = np.rint(np.asarray(seg_img.get_fdata())).astype(int)
-    fg = d > 0
-    if not fg.any():
-        raise RuntimeError("DL segmentation is empty; cannot place the prior")
-    lab, n = ndimage.label(fg)
-    sizes = np.bincount(lab.ravel())[1:]
-    main = (lab == int(sizes.argmax()) + 1).astype(np.float32)
-    driver = od / "dl_main.nii.gz"
-    nib.save(nib.Nifti1Image(ndimage.gaussian_filter(main, 1.0),
-                             seg_img.affine, seg_img.header), driver)
+    if not dl_probs:
+        raise ValueError("--prior-refine needs the segmenter's probabilities (sst_seg_probs.nii.gz)")
+    od, adir = _P(output_dir), _P(atlas_dir)
+    ref, seg = nib.load(sst), nib.load(net_seg)
+    img = np.asanyarray(ref.dataobj).astype(np.float32)
+    net = np.rint(np.asanyarray(seg.dataobj)) > 0
+    if not net.any():
+        raise ValueError(f"atlas step: no tongue in {net_seg}, so there is nothing to check the atlases against")
+    probs = np.asanyarray(nib.load(dl_probs).dataobj).astype(np.float32)
+    if probs.shape != net.shape + (5,) or img.shape != net.shape:
+        raise ValueError(f"atlas step: probabilities {probs.shape}, labels {net.shape} and template {img.shape} do not match")
+    ids = atlas_ids(adir)
+    if not ids:
+        raise ValueError(f"atlas step: no <id>_T1w.nii.gz with <id>_labels.nii.gz in {adir}")
+    env = {**os.environ, "ANTS_RANDOM_SEED": "1", "ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS": "1"}
 
-    driver_ds = od / "dl_main_ds.nii.gz"
-    ds = str(reg_downsample_mm)
-    subprocess.run(["ResampleImage", "3", str(driver), str(driver_ds),
-                    f"{ds}x{ds}x{ds}", "0", "0"], check=True, capture_output=True)
+    def run(cmd):
+        cmd = [str(c) for c in cmd]
+        p = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        if p.returncode:
+            tail = "\n".join((p.stderr or "").splitlines()[-30:]) or "<empty>"
+            raise RuntimeError(f"{cmd[0]} failed (exit {p.returncode})\n  cmd={' '.join(cmd)}\n--- stderr ---\n{tail}")
 
-    cmd = [
-        "antsRegistrationSyN.sh", "-d", "3",
-        "-f", str(driver_ds), "-m", str(atlas_foreground),
-        "-o", str(prefix), "-t", transform, "-n", str(threads), "-p", "f",
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
-    if proc.returncode != 0:
-        tail = "\n".join((proc.stderr or "").splitlines()[-40:]) or "<empty>"
-        raise RuntimeError(
-            f"atlas->tongue registration failed (exit {proc.returncode})\n"
-            f"  cmd={' '.join(cmd)}\n--- stderr ---\n{tail}"
-        )
-    if not _P(f"{prefix}0GenericAffine.mat").is_file():
-        raise RuntimeError(f"atlas registration produced no affine at {prefix}")
-    return str(prefix)
+    def save(arr, path, like):
+        nib.save(nib.Nifti1Image(arr.astype(np.uint8), like.affine), str(path))
 
+    def dice(a, b):
+        return float(2 * (a & b).sum() / max(a.sum() + b.sum(), 1))
 
-def _warp_priors_to_sst(
-    prior_files: list, sst_seg: str, reg_prefix: str, output_dir: str,
-) -> list:
-    """Warp each soft prior into the DL-seg grid, linear interpolation."""
-    import subprocess
-    from pathlib import Path as _P
+    for stale in od.glob("atlas_work_*"):
+        shutil.rmtree(stale, ignore_errors=True)
+    with tempfile.TemporaryDirectory(dir=od, prefix="atlas_work_") as tmp:
+        t = _P(tmp)
+        fov = ndimage.binary_erosion(ndimage.binary_fill_holes(img > np.percentile(img[img > 0], 1)), iterations=3)
+        save(fov, t / "fov.nii.gz", ref)
+        save(net, t / "net_tongue.nii.gz", ref)
+        (t / "identity.txt").write_text("#Insight Transform File V1.0\n#Transform 0\nTransform: TranslationTransform_double_3_3\n"
+                                        "Parameters: 0 0 0\nFixedParameters:\n")
 
-    od = _P(output_dir)
-    od.mkdir(parents=True, exist_ok=True)
-    warp = f"{reg_prefix}1Warp.nii.gz"
-    affine = f"{reg_prefix}0GenericAffine.mat"
-    has_warp = _P(warp).is_file()
+        def one(s):
+            w = t / s
+            w.mkdir()
+            a_img, a_lab = nib.load(adir / f"{s}_T1w.nii.gz"), nib.load(adir / f"{s}_labels.nii.gz")
+            save(ndimage.binary_erosion(np.asanyarray(a_img.dataobj) > 0, iterations=2), w / "mask.nii.gz", a_img)
+            save(np.rint(np.asanyarray(a_lab.dataobj)) > 0, w / "tongue.nii.gz", a_lab)
+            rec, lab, d = {"id": s}, None, 0.0
+            for attempt, init in (("first", t / "identity.txt"), ("retry", f"[{t / 'net_tongue.nii.gz'},{w / 'tongue.nii.gz'},1]")):
+                try:
+                    run(["antsRegistrationSyN.sh", "-d", "3", "-f", sst, "-m", adir / f"{s}_T1w.nii.gz", "-o", w / f"{attempt}_",
+                         "-t", "s", "-i", init, "-x", f"{t / 'fov.nii.gz'},{w / 'mask.nii.gz'}", "-n", "1"])
+                    run(["antsApplyTransforms", "-d", "3", "-i", adir / f"{s}_labels.nii.gz", "-r", sst, "-o", w / f"{attempt}.nii.gz",
+                         "-n", "GenericLabel", "-t", w / f"{attempt}_1Warp.nii.gz", "-t", w / f"{attempt}_0GenericAffine.mat"])
+                except RuntimeError as e:
+                    rec[f"error_{attempt}"], d = str(e).splitlines()[0], 0.0
+                    continue
+                lab = np.rint(np.asanyarray(nib.load(w / f"{attempt}.nii.gz").dataobj)).astype(np.uint8)
+                d = dice(lab > 0, net)
+                rec[f"dice_{attempt}"] = round(d, 4)
+                if d >= min_dice:
+                    break
+            rec["kept"] = d >= min_dice
+            shutil.rmtree(w)
+            return rec, lab if rec["kept"] else None
 
-    out_paths = []
-    for pf in prior_files:
-        name = _P(pf).name.replace("atlas_prob", "sstprior")
-        out = od / name
-        cmd = ["antsApplyTransforms", "-d", "3", "-i", str(pf), "-r", str(sst_seg),
-               "-o", str(out), "-n", "Linear"]
-        if has_warp:
-            cmd += ["-t", warp]
-        cmd += ["-t", affine]
-        proc = subprocess.run(cmd, capture_output=True, text=True)
-        if proc.returncode != 0:
-            tail = "\n".join((proc.stderr or "").splitlines()[-30:]) or "<empty>"
-            raise RuntimeError(
-                f"warping prior {pf} failed (exit {proc.returncode})\n"
-                f"  cmd={' '.join(cmd)}\n--- stderr ---\n{tail}"
-            )
-        out_paths.append(str(out))
-    return out_paths
+        cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+        cap = os.environ.get("LATS_ATLAS_THREADS", "")
+        cpus = min(cpus, int(cap)) if cap.isdigit() and int(cap) > 0 else cpus
+        ex = ThreadPoolExecutor(min(len(ids), cpus))
+        try:
+            results = list(ex.map(one, ids))
+        finally:
+            ex.shutdown(cancel_futures=True)
 
-
-def _refine_segmentation(
-    dl_seg: str, warped_priors: list, fg_ids: list,
-    prior_weight: float, debris_prior_threshold: float,
-    likelihood_smooth_mm: float, dilate_mm: float, output_dir: str,
-    dl_probs: str = "", use_probs: bool = True,
-) -> tuple[str, str]:
-    """Combine DL seg + warped priors. Returns (refined_seg, report_json)."""
-    import json
-    from pathlib import Path as _P
-
-    import nibabel as nib
-    import numpy as np
-
-    from lats.utils.prior import refine_with_prior
-
-    od = _P(output_dir)
-    od.mkdir(parents=True, exist_ok=True)
-    out_seg = od / "sst_seg_refined.nii.gz"
-    out_json = od / "prior_refine.json"
-
-    seg_img = nib.load(dl_seg)
-    dl = np.rint(np.asarray(seg_img.get_fdata())).astype(np.int16)
-    zooms = tuple(float(z) for z in seg_img.header.get_zooms()[:3])
-
-    # Stack the foreground priors in fg_ids order (filenames carry the id).
-    by_id = {}
-    for pf in warped_priors:
-        stem = _P(pf).name
-        for fid in fg_ids:
-            if f"_{fid}.nii" in stem:
-                by_id[fid] = np.asarray(nib.load(pf).get_fdata(), dtype=np.float32)
-    priors = np.stack([by_id[fid] for fid in fg_ids], axis=-1)
-
-    # DL softmax probabilities (channel order [bg, *fg_ids]) -> the true likelihood.
-    dl_probs_arr = None
-    if use_probs:
-        pr = np.asarray(nib.load(dl_probs).get_fdata(), dtype=np.float32)
-        if pr.ndim == 4 and pr.shape[-1] == len(fg_ids) + 1 and pr.shape[:3] == dl.shape:
-            dl_probs_arr = pr
-        else:
-            raise ValueError(
-                f"dl_probs shape {pr.shape} incompatible with seg {dl.shape} "
-                f"and {len(fg_ids) + 1} classes ([bg, *fg_ids])")
-
-    refined, info = refine_with_prior(
-        dl, priors, zooms, fg_ids=tuple(fg_ids),
-        prior_weight=prior_weight, debris_prior_threshold=debris_prior_threshold,
-        likelihood_smooth_mm=likelihood_smooth_mm, dilate_mm=dilate_mm,
-        dl_probs=dl_probs_arr,
-    )
-    nib.save(nib.Nifti1Image(refined.astype(np.uint8), seg_img.affine, seg_img.header),
-             out_seg)
-
-    # Per-label before/after voxel counts, for the report.
-    vox_mm3 = float(abs(np.linalg.det(seg_img.affine[:3, :3])))
-    info["voxel_volume_mm3"] = vox_mm3
-    info["per_label"] = {
-        str(fid): {
-            "dl_voxels": int((dl == fid).sum()),
-            "refined_voxels": int((refined == fid).sum()),
-        }
-        for fid in fg_ids
-    }
-    out_json.write_text(json.dumps(info, indent=2) + "\n")
-    return str(out_seg), str(out_json)
+    votes = np.zeros(net.shape + (5,), np.uint8)
+    for _, lab in results:
+        if lab is not None:
+            votes += lab[..., None] == np.arange(5, dtype=np.uint8)
+    kept = sum(lab is not None for _, lab in results)
+    failed = kept < (len(ids) + 1) // 2
+    if failed:
+        labels = np.rint(np.asanyarray(nib.load(dl_seg).dataobj)).astype(np.uint8)
+        q = np.clip(probs, 0, None) / np.maximum(np.clip(probs, 0, None).sum(-1, keepdims=True), 1e-9)
+    else:
+        labels, q = tempered_bayes(probs, votes, temperature)
+    hdr = seg.header.copy()
+    hdr.set_data_dtype(np.uint8)
+    out, out_probs, report = od / "sst_seg_refined.nii.gz", od / "sst_seg_atlas_probs.nii.gz", od / "prior_refine.json"
+    nib.save(nib.Nifti1Image(labels.astype(np.uint8), seg.affine, hdr), str(out))
+    nib.save(nib.Nifti1Image(q.astype(np.float32), ref.affine), str(out_probs))
+    nib.save(nib.Nifti1Image(votes, ref.affine), str(od / "atlas_votes.nii.gz"))
+    recs = [r for r, _ in results]
+    info = {"method": "tempered Bayes", "temperature": temperature, "min_dice": min_dice,
+            "atlas_failed": failed, "atlases_kept": kept,
+            "atlases_retried": [r["id"] for r in recs if "dice_retry" in r or "error_retry" in r],
+            "atlases_dropped": [r["id"] for r in recs if not r["kept"]],
+            "atlases": recs}
+    report.write_text(json.dumps(info, indent=2) + "\n")
+    return str(out), str(out_probs), str(report)
 
 
-def build_register_atlas(config: LatsConfig) -> pe.Node:
-    node = pe.Node(
-        Function(
-            input_names=["dl_seg", "atlas_foreground", "transform",
-                         "reg_downsample_mm", "threads", "output_dir"],
-            output_names=["reg_prefix"],
-            function=_register_atlas_to_tongue,
-        ),
-        name="register_atlas",
-    )
-    node.inputs.atlas_foreground = str(Path(config.atlas_dir) / "atlas_foreground.nii.gz")
-    node.inputs.transform = config.atlas_reg_transform
-    node.inputs.reg_downsample_mm = config.atlas_reg_downsample_mm
-    node.inputs.threads = config.n_procs
-    node.inputs.output_dir = str(sst_dir(config.output_prefix) / "prior")
-    return node
-
-
-def build_warp_priors(config: LatsConfig) -> pe.Node:
-    prior_files = [str(Path(config.atlas_dir) / f"atlas_prob_{k}.nii.gz") for k in FG_IDS]
-    node = pe.Node(
-        Function(
-            input_names=["prior_files", "sst_seg", "reg_prefix", "output_dir"],
-            output_names=["warped_priors"],
-            function=_warp_priors_to_sst,
-        ),
-        name="warp_priors",
-    )
-    node.inputs.prior_files = prior_files
-    node.inputs.output_dir = str(sst_dir(config.output_prefix) / "prior")
-    return node
-
-
-def build_refine(config: LatsConfig) -> pe.Node:
-    node = pe.Node(
-        Function(
-            input_names=[
-                "dl_seg", "warped_priors", "fg_ids", "prior_weight",
-                "debris_prior_threshold", "likelihood_smooth_mm", "dilate_mm",
-                "output_dir", "dl_probs", "use_probs",
-            ],
-            output_names=["refined_seg", "report_json"],
-            function=_refine_segmentation,
-        ),
-        name="refine_seg",
-    )
-    node.inputs.fg_ids = list(FG_IDS)
-    node.inputs.prior_weight = config.prior_weight
-    node.inputs.debris_prior_threshold = config.debris_prior_threshold
-    node.inputs.likelihood_smooth_mm = config.prior_likelihood_smooth_mm
-    node.inputs.dilate_mm = config.prior_dilate_mm
-    node.inputs.use_probs = config.prior_use_probs
-    # dl_probs is wired from segment_sst.sst_probs; "" falls back to one-hot.
+def build_atlas_step(config: LatsConfig) -> pe.Node:
+    node = pe.Node(Function(input_names=["sst", "dl_seg", "net_seg", "dl_probs", "atlas_dir", "output_dir"],
+                            output_names=["refined_seg", "refined_probs", "report_json"], function=_atlas_step),
+                   name="atlas_step", n_procs=config.n_procs)
+    node.inputs.atlas_dir = str(config.atlas_dir)
     node.inputs.output_dir = str(sst_dir(config.output_prefix))
     return node

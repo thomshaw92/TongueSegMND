@@ -52,7 +52,7 @@ RUN python /app/download_assets.py \
 RUN find /app/assets/tongue -name '*.pt' | grep -q . \
     || (echo "ERROR: no model weights (.pt) were baked into the image" >&2 && false)
 
-# LATS package + the probabilistic-atlas prior assets.
+# LATS package + the atlases for the atlas step.
 COPY LATS/lats/ /app/LATS/lats/
 COPY LATS/pyproject.toml LATS/README.md /app/LATS/
 COPY LATS/atlas-assets/ /app/LATS/atlas-assets/

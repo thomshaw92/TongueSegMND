@@ -66,8 +66,7 @@ class LatsConfig:
     midline_label: int = 4
     midline_mode: str = "mirror"   # 'mirror' | 'centroid' | 'pca'
 
-    # atlas-prior refinement (FreeSurfer-aseg style)
-    prior_refine: bool = False       # opt-in: refine the SST seg with the atlas
+    prior_refine: bool = False       # opt-in: the atlas step (tempered Bayes over the registered atlases)
     autofix: bool = True
     sl_trim_layers: int = 2
     il_trim_layers: int = 3
@@ -75,16 +74,7 @@ class LatsConfig:
     prob_cut: float = 0.99           # drop template tongue below this tongue probability; 0 is off
     dark_sd: float = 3.0             # remove thick dark tongue below median - this many robust SD; 0 is off
     side_shave: bool = True          # outermost side voxel of vertical and superior longitudinal removed
-    atlas_dir: Path | None = None    # dir with atlas_foreground + atlas_prob_{1..4}
-    atlas_reg_transform: str = "s"   # antsRegistrationSyN -t for atlas->tongue
-    atlas_reg_downsample_mm: float = 1.0
-    # Keep prior_dilate_mm at 0 so the prior never adds foreground.
-    prior_weight: float = 0.3
-    debris_prior_threshold: float = 0.05
-    prior_likelihood_smooth_mm: float = 1.5
-    prior_dilate_mm: float = 0.0
-    # Softmax likelihood; needs a segmenter that supports --save-probs.
-    prior_use_probs: bool = False
+    atlas_dir: Path | None = None    # dir with <id>_T1w and <id>_labels atlases
     qa_labels: Path | None = None
 
     @property

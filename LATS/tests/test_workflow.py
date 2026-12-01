@@ -143,7 +143,7 @@ def _finished_run(tmp_path, n_tp=2):
     import numpy as np
     cfg = _config(tmp_path, n_tp=n_tp)
     out = cfg.output_prefix
-    for rel in ["sst/T_template0.nii.gz", "sst/midline.json", "stats/volumes.csv"] + [
+    for rel in ["sst/T_template0.nii.gz", "sst/midline.json", "stats/volumes.csv", "qc/flags.json"] + [
             f"intermediate/reg/tp{i:02d}_{s}" for i in range(n_tp) for s in ("0GenericAffine.mat", "1Warp.nii.gz", "1InverseWarp.nii.gz")] + [
             f"intermediate/prep_crop/tp{i:02d}/native2template_0GenericAffine.mat" for i in range(n_tp)]:
         (out / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -215,12 +215,15 @@ def test_full_run_refuses_a_finished_run_unless_overwrite(tmp_path, capsys, monk
         def run(self, **kw):
             raise RuntimeError("stops the test run after the clear-out")
     _no_checks(monkeypatch)
-    monkeypatch.setattr("lats.cli.build_workflow", lambda config: Failing())
+    monkeypatch.setattr("lats.cli.build_workflow", lambda config: (out / "labels.txt").write_text("x") and Failing())
+    (out / "qc/flags.json").rename(out / "flags.json")
+    assert main(argv + ["--dry-run"]) == 0, "a run that stopped before its review flags is resumed, not refused"
+    (out / "flags.json").rename(out / "qc/flags.json")
     (out / "notes.txt").write_text("not from LATS")
     (out.parent / "out_nipype").mkdir()
     assert main(argv + ["--overwrite", "--dry-run"]) == 0 and (out / "stats/volumes.csv").is_file(), "a dry run deletes nothing"
     assert main(argv + ["--overwrite"]) == 1
-    assert sorted(p.name for p in out.iterdir()) == ["lats_run.json", "notes.txt"], "only LATS's outputs are deleted"
+    assert sorted(p.name for p in out.iterdir()) == ["labels.txt", "lats_run.json", "notes.txt"], "only LATS's old outputs are deleted"
     assert not (out.parent / "out_nipype").exists()
 
 
@@ -291,4 +294,4 @@ def test_reapply_after_a_crash_keeps_the_original_outputs(tmp_path):
 
 def test_no_autofix_asks_the_segmenter_for_no_probabilities(tmp_path):
     seg = lambda **kw: build_workflow(_config(tmp_path, **kw)).get_node("segment_sst").inputs.save_probs
-    assert seg() is True and seg(prob_cut=0.0) is False and seg(autofix=False) is False and seg(autofix=False, prior_use_probs=True) is True
+    assert seg() is True and seg(prob_cut=0.0) is False and seg(autofix=False) is False and seg(autofix=False, prior_refine=True, atlas_dir=tmp_path) is True

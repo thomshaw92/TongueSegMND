@@ -26,7 +26,7 @@ BANDS = re.compile(r"bands_(ap|si)(\d+)\.csv")
 
 def reuse_files(config: LatsConfig) -> dict:
     out, n, reg = config.output_prefix, config.n_timepoints, reg_dir(config.output_prefix)
-    nonlinear = config.reg_transform != "a"
+    nonlinear = config.reg_transform not in ("t", "r", "a")
     return {
         "template": sst_dir(out) / "T_template0.nii.gz",
         "affine": [reg / f"tp{i:02d}_0GenericAffine.mat" for i in range(n)],
@@ -111,20 +111,20 @@ def prepare_reapply(config: LatsConfig) -> dict:
 
 
 def write_applied(config: LatsConfig, read: dict) -> None:
-    """Marks the run as re-applied with the QA labels it read (fails if they or their record changed during the run),
-    then recomputes the band profiles the run had, with the settings in their file names."""
+    """Recomputes the band profiles the run had, with the settings in their file names, then marks the run as
+    re-applied with the QA labels it read (fails if they or their record changed during the run)."""
     hashes = qa_hashes(config)
     if hashes != {k: read[k] for k in hashes}:
         raise ValueError(f"{config.qa_labels.name} or its record changed during the run; run --qa-labels again")
     out = config.output_prefix
-    (out / "qa_applied.json").write_text(json.dumps({
-        "qa_labels": str(config.qa_labels), **hashes, "midline_from": qa_midline(config) or None,
-    }, indent=2) + "\n")
     from .bands import main as bands
     failed = [f"bands_{a}{n}.csv" for a, n in read.get("bands", []) if bands([str(out), "--axis", a, "-n", n])]
     if failed:
-        raise ValueError(f"re-applied, but {', '.join(failed)} could not be recomputed (error above); fix it, then run "
-                         f"python -m lats.bands {out} with that file's --axis and -n")
+        raise ValueError(f"{', '.join(failed)} could not be recomputed (error above), so the run is not marked as "
+                         "re-applied; fix the cause, then run --qa-labels again")
+    (out / "qa_applied.json").write_text(json.dumps({
+        "qa_labels": str(config.qa_labels), **hashes, "midline_from": qa_midline(config) or None,
+    }, indent=2) + "\n")
 
 
 def build_reuse(config: LatsConfig) -> pe.Node:
