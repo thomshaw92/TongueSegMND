@@ -124,7 +124,7 @@
         <div class="row" id="frozenRow" hidden><button id="undoTouch">Undo hand edits</button></div>
         <div id="excludePanel" hidden>
           <select id="excludeReason">
-            <option>MRI unusable</option><option>segmentation unusable</option><option>wrong or missing anatomy</option><option>other (see notes)</option>
+            <option>MRI unusable</option><option>segmentation unusable</option><option>wrong or missing anatomy</option><option>atlas step failed</option><option>other (see notes)</option>
           </select>
           <button id="confirmExclude">Exclude and go to next</button>
         </div>
@@ -145,7 +145,6 @@
         <tr><td>sup-long cap</td><td id="qcCap">-</td><td class="norm">flag below 90%</td></tr>
         <tr><td>inf-long L/R</td><td id="qcIl">-</td><td class="norm">flag below 0.5</td></tr>
         <tr><td>genioglossus off midline</td><td id="qcGg">-</td><td class="norm">flag above 3 mm</td></tr>
-        <tr><td>prior removed</td><td id="qcPrior">-</td><td class="norm">flag above 8% (provisional)</td></tr>
       </table>
     </div>
     <textarea id="notes" rows="2" placeholder="Notes for this item"></textarea>

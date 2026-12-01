@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
+import { readFileSync } from 'node:fs';
 import * as Q from '../../web/js/qa.js';
 
 const tree = {
   'derivatives/lats/longitudinal': ['sub-01/', 'sub-02/', 'notes.txt'],
-  'derivatives/lats/longitudinal/sub-01/sst': ['T_template0.nii.gz', 'sst_seg.nii.gz', 'sst_seg_refined.nii.gz', 'sst_seg_autofix.nii.gz', 'T_template0_tongueN4.nii.gz', 'sst_seg_tongue_prob.nii.gz', 'midline.json', 'prior_refine.json'],
+  'derivatives/lats/longitudinal/sub-01/sst': ['T_template0.nii.gz', 'sst_seg.nii.gz', 'sst_seg_refined.nii.gz', 'sst_seg_autofix.nii.gz', 'T_template0_tongueN4.nii.gz', 'sst_seg_tongue_prob.nii.gz', 'midline.json'],
   'derivatives/lats/longitudinal/sub-01/qc': ['flags.json'],
   'derivatives/lats/longitudinal/sub-01/pre_qa': ['midline.json'],
   'derivatives/lats/cross-sectional/sub-03_ses-01': ['sst/', 'qa_applied.json'],
@@ -56,14 +57,26 @@ test('discover finds templates and sessions, skips incomplete runs', async () =>
   assert.deepStrictEqual([edited[4].applied, edited[4].appliedSha], [false, null], 'labels changed since LATS re-applied them');
   assert.deepStrictEqual(t.sessions.map(x => x.id), ['sub-01_ses-01', 'sub-01_ses-2'], 'the template knows its sessions');
   assert.deepStrictEqual(items[3].sessions, [items[4]]);
-  assert.deepStrictEqual(t.prior, ['derivatives', 'lats', 'longitudinal', 'sub-01', 'sst', 'prior_refine.json']);
-  assert.deepStrictEqual(s.prior, t.prior, 'sessions carry their run\'s prior record');
-  assert.strictEqual(items[3].prior, null);
   assert.deepStrictEqual(t.flags, ['derivatives', 'lats', 'longitudinal', 'sub-01', 'qc', 'flags.json']);
   assert.strictEqual(items[3].flags, null);
-  assert.strictEqual(Q.priorRemovedPct({ dl_foreground_voxels: 1000, refined_foreground_voxels: 900 }), 10);
-  assert.strictEqual(Q.priorRemovedPct(null), null);
+  assert.strictEqual(Q.likelyExclude(['atlas_retried', 'atlas_failed']), 'atlas step failed');
+  assert.strictEqual(Q.likelyExclude(['atlas_retried']), null);
+  assert.strictEqual(Q.likelyExclude(undefined), null);
+  const html = readFileSync(new URL('../../web/index.html', import.meta.url), 'utf8');
+  for (const reason of Object.values(Q.LIKELY_EXCLUDE)) assert.ok(html.includes(`<option>${reason}</option>`), `exclusion reason offered: ${reason}`);
   assert.strictEqual(items[4].labels, 'sub-03_ses-01_desc-qasingle_dseg.nii.gz');
+});
+
+test('sessions take their BIDS names from inputs.txt when LATS recorded resolved symlinks', async () => {
+  const raw = { ...runs, 'derivatives/lats/longitudinal/sub-01/lats_run.json': { timepoints: [
+    { index: 0, image: '/raw/a/T1.nii.gz' }, { index: 1, image: '/raw/b/T1.nii.gz' }] } };
+  const read = async (p) => raw[p.join('/')] || null, sub01 = (items) => items.filter(i => i.pass === 'session' && i.sub === 'sub-01');
+  const given = '/bids/sub-01/ses-01/anat/sub-01_ses-01_T1w.nii.gz\n/bids/sub-01/ses-02/anat/sub-01_ses-02_T1w.nii.gz\n';
+  const named = await Q.discover(list, read, sha, async (p) => (p.join('/') === 'derivatives/lats/longitudinal/sub-01/inputs.txt' ? given : null));
+  assert.deepStrictEqual(sub01(named).map(i => i.image.join('/')), ['sub-01/ses-01/anat/sub-01_ses-01_T1w.nii.gz', 'sub-01/ses-02/anat/sub-01_ses-02_T1w.nii.gz']);
+  assert.deepStrictEqual(sub01(await Q.discover(list, read, sha)).length, 0, 'without inputs.txt the raw names give no sessions');
+  const short = await Q.discover(list, read, sha, async (p) => (p.at(-1) === 'inputs.txt' ? given.split('\n')[0] : null));
+  assert.deepStrictEqual(sub01(short).map(i => i.ses), ['ses-01'], 'a line missing from inputs.txt falls back to the recorded name');
 });
 
 test('records, tsv and resume', async () => {
@@ -80,7 +93,6 @@ test('records, tsv and resume', async () => {
   assert.deepStrictEqual([row.options_changed, row.midline_mode, row.midline_shift_mm, row.midline_yaw_deg, row.midline_roll_deg],
     ['slTrim=3; mirror=on', 'lats', '1.5', '-4', '0']);
   assert.ok(!Q.TSV_COLUMNS.includes('seg_quality_raw'), 'labels are rated once, after the fixes');
-  assert.ok(Q.TSV_COLUMNS.includes('prior_removed_pct'));
   const recs = { 'template:sub-01': r };
   assert.strictEqual(Q.nextToDo(items, recs), 1);
   assert.strictEqual(Q.nextToDo(items, recs, 4), 1);
@@ -95,4 +107,5 @@ test('a template is reopened when LATS rewrites its image or starting labels', a
   const r = { status: 'done', template_sha256: t.templateSha, labels_in_sha256: t.labelsInSha };
   assert.deepStrictEqual([Q.stale(t, r), Q.stale(t, { status: 'done' })], [false, false], 'records without hashes stay done');
   assert.ok(Q.stale(t, { ...r, template_sha256: 'old' }) && Q.stale(t, { ...r, status: 'in progress', labels_in_sha256: 'old' }));
+  assert.ok(!Q.stale({ ...t, templateSha: null, labelsInSha: null }, r), 'a file that could not be read is not a change');
 });

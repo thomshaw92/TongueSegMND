@@ -28,15 +28,16 @@ not a tongue muscle.</p>`;
 const INFO = {
   thin: `<p><b>Thin superior longitudinal</b> (off by default) keeps the share of superior longitudinal set by keep, nearest
 the tongue surface, and gives the deeper superior longitudinal voxels to the nearest other muscle.</p>`,
-  clip: '<p><b>Clip</b> stops superior longitudinal wrapping under the tongue: none may sit below the lowest vertical voxel.</p>',
+  clip: '<p><b>Clip</b> stops superior longitudinal wrapping under the tongue: none may sit below the lowest vertical voxel. Such voxels join the other muscles around them, and those touching no other muscle are removed.</p>',
   cap: `<p><b>Cap</b> keeps superior longitudinal continuous over the dorsum: where vertical reaches the top of the tongue
-inside the area superior longitudinal covers, its top voxels become superior longitudinal at the cap's median thickness.</p>`,
+inside the area superior longitudinal covers, its top voxels become superior longitudinal at the cap's median thickness. With the confidence cut on, the cap runs
+again after it, as the cut can peel superior longitudinal off the top.</p>`,
   trims: `<p><b>Trims</b> remove superior and inferior longitudinal voxels on the tongue's outer surface whose intensity is
 outside that muscle's own band (its median plus or minus the band's robust SDs, from its interior), up to the set number of layers; 0 turns a trim
 off. The image is bias-corrected within the tongue first.</p>`,
   dark: `<p><b>Dark cut</b> removes tongue darker than the tongue's median minus the set robust SDs, where the dark region is
 thick (it survives an opening two voxels deep) and joins the outside; 0 turns it off.</p>`,
-  prob: `<p><b>Confidence cut</b>: tongue whose segmenter probability is below the set value goes to what surrounds it,
+  prob: `<p><b>Confidence cut</b>: tongue whose probability (the segmenter's, or the atlas step's when LATS ran it) is below the set value goes to what surrounds it,
 background included, so unsure tongue at the edge is removed (needs the probability map LATS saves); 0 turns it off.
 Smoothing comes after the dark and confidence cuts.</p>`,
   follow: `<p><b>Follow the dorsum</b>: each top-to-bottom column takes the labels from before the trim, stretched to the
@@ -47,7 +48,7 @@ superior longitudinal voxel joins the muscles around it.</p>`,
 never adds tongue and never moves a voxel from one muscle to another.</p>`,
   genio: `<p><b>Genioglossus rules</b>: genioglossus may not form the side of the tongue or lie above vertical in its coronal
 slice, nor reach more than 4 mm in front of vertical or 11 mm in front of superior longitudinal in its sagittal slice
-(limits the hand-drawn maps never break). Such voxels are removed; any enclosed by tongue join their neighbours.</p>`,
+(limits the hand-drawn maps never break). Such voxels are removed; any enclosed by tongue join the other muscles around them.</p>`,
   shave: `<p><b>Shave side</b> removes the outermost side voxel of vertical and superior longitudinal, which LATS draws about
 a voxel wider than raters; inferior longitudinal and genioglossus are left alone.</p>`,
   clean: `<p><b>Clean</b> gives pieces of vertical, superior longitudinal and genioglossus under a quarter of that muscle's
@@ -79,8 +80,7 @@ band (the median of vertical, inferior longitudinal and genioglossus, plus or mi
 points to the scan. <b>Left / right</b> and <b>asymmetry</b>: tongue volume either side of the midline, and left minus right
 over their mean. <b>Sup-long cap</b>: the share of tongue columns whose top voxel is superior longitudinal. <b>Inf-long
 L/R</b>: the smaller side of inferior longitudinal over the larger. <b>Genioglossus off midline</b>: the mean signed distance
-of genioglossus from the midline (LATS mirror plane only). <b>Prior removed</b>: the share of the segmenter's tongue the atlas
-prior removed. Flagged values show in orange; LATS's own flags are listed on the Decide step.</p>`,
+of genioglossus from the midline (LATS mirror plane only). Flagged values show in orange; LATS's own flags are listed on the Decide step.</p>`,
   view: `<p><b>Segmentation (H)</b> shows or hides the labels. <b>After fixes (B)</b> shows the labels after the fix steps as
 set; untick it to see the template labels before the fixes. <b>Opacity</b> sets how strongly the labels cover the scan.
 <b>Midline</b> shows the white midline (templates).</p><p>The arrows on each view, or + and - with the mouse over a view,
@@ -127,7 +127,7 @@ quality was rated in the template stream.</p>` },
 const state = { root: null, items: [], records: {}, pass: 'template', idx: -1, step: 0, image: null, label: null, raw: null,
   corrected: null, ras: null, rawR: null, imageR: null, probR: null, correctedR: null, frozen: false, lats: null, plane: null, settings: { ...GENTLE }, nv: null, overlayUrl: null,
   midlineUrl: null, bg: null, bgUrl: null, scan: 0, labelsHidden: false, allDone: false,
-  writes: Promise.resolve(), seen: {}, busy: false, stepping: false, priorPct: null, latsFlags: [], edit: { tool: 'nav', stroke: null, undo: [], muscles: [1] } };
+  writes: Promise.resolve(), seen: {}, busy: false, stepping: false, latsFlags: [], edit: { tool: 'nav', stroke: null, undo: [], muscles: [1] } };
 
 const status = (t) => { $('status').textContent = t; };
 const keyOf = (it) => it.pass + ':' + it.id;
@@ -175,6 +175,7 @@ const readFile = async (parts) => (await (await dirAt(parts.slice(0, -1))).getFi
 async function readJson(parts) {
   try { return JSON.parse(await (await readFile(parts)).text()); } catch { return null; }
 }
+const readText = (parts) => readFile(parts).then(f => f.text()).catch(() => null);
 function writeFile(parts, data) {
   const p = state.writes.then(async () => {
     const fh = await (await dirAt(parts.slice(0, -1), true)).getFileHandle(parts.at(-1), { create: true });
@@ -207,13 +208,18 @@ function idb(mode, fn) {
 }
 
 async function openFolder(handle) {
-  state.root = handle;
+  while (state.switching || busyN || state.busy || state.stepping || viewRun) await new Promise(r => setTimeout(r, 50));
+  state.switching = true; state.label = null; state.failed = false;
+  try { await saving; await state.writes; await openRoot(handle); } finally { state.switching = false; }
+}
+async function openRoot(handle) {
+  state.root = handle; state.items = [];
   $('folderName').textContent = handle.name;
   $('reopenFolder').hidden = true;
   $('rootPath').value = localStorage.getItem('tongueqa_root:' + handle.name) || '';
   await idb('readwrite', s => s.put(handle, 'root')).catch(() => {});
   status('Looking for LATS outputs...');
-  state.items = await Q.discover(list, readJson, sha256);
+  state.items = await Q.discover(list, readJson, sha256, readText);
   if (!state.items.length) { status('No LATS outputs found under derivatives/lats in this folder.'); return; }
   state.records = {};
   for (const it of state.items) state.records[keyOf(it)] = (await readJson([...it.qaFolder, it.sidecar])) || Q.newRecord(it);
@@ -323,16 +329,13 @@ const defaultMidline = () => ({ mode: state.lats ? 'lats' : 'gg', shift_mm: 0, y
 
 function loadItem(i) {
   return busy(async () => {
-    state.label = null; state.allDone = false; $('doneCard').hidden = true; $('stepCard').hidden = false;
+    state.label = null; state.failed = false; state.allDone = false; $('doneCard').hidden = true; $('stepCard').hidden = false;
     await state.writes;
     const items = passItems();
     if (!items.length) { status(`No ${state.pass} items found.`); return; }
     state.idx = (i + items.length) % items.length;
     const it = cur();
-    if (rec(it).status === 'done' && held(it)) {   // a change to a finished item not included again is dropped
-      const d = await readJson([...it.qaFolder, it.sidecar]);
-      if (d) { state.records[keyOf(it)] = d; state.seen[keyOf(it)] = d.updated; }
-    }
+    await dropHeld(it);
     const r = rec(it);
     status(`Loading ${it.id}...`);
     let image, label;
@@ -340,14 +343,14 @@ function loadItem(i) {
       image = await loadNifti(it.image);
       label = await loadNifti(it.labelsIn);
     } catch (e) {
-      renderItemBar(); status(`Could not load ${it.id}: ${e.message}`); return;
+      loadFailed(it, `Could not load ${it.id}: ${e.message}.`); return;
     }
     if (image.dims.some((d, k) => d !== label.dims[k])) {
-      renderItemBar(); status(`Grid mismatch for ${it.id}: image ${image.dims} vs labels ${label.dims}.`); return;
+      loadFailed(it, `Grid mismatch for ${it.id}: image ${image.dims} vs labels ${label.dims}.`); return;
     }
     const moved = sameAffine(image.affine, label.affine) ? '' : ' Warning: the image and labels headers differ in position or orientation (affine); check that the labels sit on the tongue.';
     try { state.ras = rasOrder(label.dims, label.zooms, label.affine); } catch (e) {
-      renderItemBar(); status(`${it.id}: ${e.message}.`); return;
+      loadFailed(it, `${it.id}: ${e.message}.`); return;
     }
     state.raw = Int32Array.from(label.dataC, v => Math.round(v));
     const fixImg = it.fixImage && await loadNifti(it.fixImage).catch(() => null);
@@ -356,8 +359,8 @@ function loadItem(i) {
     const prob = it.prob && await loadNifti(it.prob).catch(() => null);
     state.probR = prob && prob.dims.every((d, k) => d === label.dims[k]) ? toRas(prob.dataC, state.ras) : null;
     state.lats = null;
-    state.priorPct = Q.priorRemovedPct(it.prior && await readJson(it.prior));
     state.latsFlags = ((it.flags && await readJson(it.flags)) || {}).flags || [];
+    $('excludeReason').value = r.exclude_reason || (it.pass === 'template' && Q.likelyExclude(state.latsFlags)) || $('excludeReason').options[0].value;
     const j = it.midline && await readJson(it.midline);
     if (j && j.mode !== 'qa' && [j.point_mm, j.normal].every(a => Array.isArray(a) && a.length === 3)) state.lats = { point: j.point_mm, normal: j.normal };
     $('midlineMode').querySelector('option[value=lats]').disabled = !state.lats;
@@ -391,6 +394,14 @@ function loadItem(i) {
     await recompute();
     status(`${it.id}: ${r.status === 'done' ? `done (${r.decision}); open for review, and saving again replaces it` : 'ready'}.${moved}`);
   });
+}
+
+function loadFailed(it, m) {
+  state.failed = true; state.frozen = false; state.step = steps().length - 1; $('notes').value = rec(it).notes || '';
+  state.latsFlags = []; $('excludeReason').value = rec(it).exclude_reason || 'other (see notes)'; $('flagNote').textContent = ''; $('flagNote').classList.remove('flag');
+  renderItemBar(); renderStep();
+  $('excludePanel').hidden = false; $('touchPanel').hidden = true; $('editPanel').hidden = true;
+  status(`${m} The view still shows the previous item. Exclude ${it.id} with a reason, or fix its files and open the folder again.`);
 }
 
 async function showImage(item) {
@@ -454,12 +465,11 @@ function updateQc() {
     ['qcGg', sc.ggOffsetMm === null ? '-' : sc.ggOffsetMm.toFixed(1) + ' mm', 'ggOffsetMm']].forEach(([id, text, k]) => {
     $(id).textContent = text; $(id).className = sc.ggOffsetMm === null && k === 'ggOffsetMm' ? '' : SHAPE_FLAGS[k](sc[k]) ? 'flag' : 'ok';
   });
-  const pp = state.priorPct;
-  $('qcPrior').textContent = pp === null ? '-' : pp.toFixed(1) + '%';
-  $('qcPrior').className = pp === null ? '' : pp > Q.PRIOR_FLAG_PCT ? 'flag' : 'ok';
   $('qcTitle').textContent = state.pass === 'session' ? 'QC of the labels' : `QC ${$('showCorrected').checked ? 'after' : 'before'} the fixes`;
-  const f = shapeRecord().shape_flags;
-  $('flagNote').textContent = f ? `Flags: ${f}. Check them before including.` : 'No flags.';
+  const f = shapeRecord().shape_flags, lx = state.pass === 'template' && Q.likelyExclude(state.latsFlags);
+  $('flagNote').textContent = (lx ? `Likely exclude: ${lx} (the atlases did not line up with this tongue, so these labels are the network's alone). ` : '')
+    + (f ? `Flags: ${f}. Check them before including.` : 'No flags.');
+  $('flagNote').classList.toggle('flag', !!lx);
 }
 
 function shapes(labR) {
@@ -470,10 +480,9 @@ function shapes(labR) {
 
 function shapeRecord() {
   const sc = shapes(state.correctedR);
-  const pp = state.priorPct, flags = Object.keys(SHAPE_FLAGS).filter(k => SHAPE_FLAGS[k](sc[k]));
-  if (pp !== null && pp > Q.PRIOR_FLAG_PCT) flags.push('prior_removed');
+  const flags = Object.keys(SHAPE_FLAGS).filter(k => SHAPE_FLAGS[k](sc[k]));
   return { cap_coverage_pct: +sc.capPct.toFixed(1), il_side_ratio: +sc.ilRatio.toFixed(3), gg_offset_mm: sc.ggOffsetMm === null ? null : +sc.ggOffsetMm.toFixed(2),
-    shape_flags: [...new Set([...flags, ...state.latsFlags])].join(','), prior_removed_pct: pp === null ? null : +pp.toFixed(2) };
+    shape_flags: [...new Set([...flags, ...state.latsFlags])].join(',') };
 }
 
 // updateView runs one viewer update at a time; want: 1 the midline moved, 2 the labels changed.
@@ -582,10 +591,12 @@ let saving = Promise.resolve();
 const serial = (f) => { const p = saving.then(f); saving = p.catch(() => {}); return p; };
 
 const itemFields = () => {
-  const a = asymmetry(), tmpl = state.pass === 'template';
-  return { steps: tmpl ? state.settings : null, options_changed: tmpl ? optionsChanged(state.settings) : null, midline: midlineRecord(),
-    asymmetry_pct: a ? +a.pct.toFixed(2) : null, ...shapeRecord(), applied_sha256: tmpl ? null : cur().appliedSha, labels_in_sha256: cur().labelsInSha,
+  const tmpl = state.pass === 'template', ids = { applied_sha256: tmpl ? null : cur().appliedSha, labels_in_sha256: cur().labelsInSha,
     template_sha256: tmpl ? cur().templateSha : null, notes: $('notes').value };
+  if (!state.label) return ids;
+  const a = asymmetry();
+  return { steps: tmpl ? state.settings : null, options_changed: tmpl ? optionsChanged(state.settings) : null, midline: midlineRecord(),
+    asymmetry_pct: a ? +a.pct.toFixed(2) : null, ...shapeRecord(), ...ids };
 };
 
 function edit(patch, action) {
@@ -605,6 +616,7 @@ function edit(patch, action) {
 function rateSession(s, grade) {
   return serial(async () => {
     if (!(await unchangedOnDisk(s))) return;
+    await dropHeld(s);
     const r = rec(s);
     state.records[keyOf(s)] = Q.touch({ ...r, mri_quality: grade, status: r.status === 'to do' ? 'in progress' : r.status }, rater(), `rate mri_quality ${grade}`);
     await saveRecord(s).catch(() => {});
@@ -668,6 +680,11 @@ async function finish(patch, action) {
 
 // writeTsv writes qa.tsv from the records on disk, except items with changes not saved yet.
 const held = (i) => state.records[keyOf(i)].updated !== state.seen[keyOf(i)];
+async function dropHeld(it) {   // a change to a finished item not included again is dropped
+  if (rec(it).status !== 'done' || !held(it)) return;
+  const d = await readJson([...it.qaFolder, it.sidecar]);
+  if (d) { state.records[keyOf(it)] = d; state.seen[keyOf(it)] = d.updated; }
+}
 async function writeTsv() {
   const rows = [];
   for (const i of state.items) {
@@ -755,7 +772,7 @@ async function undoTouch() {
 }
 
 async function confirmExclude() {
-  if (!state.label || state.busy || !needRater()) return;
+  if (!(state.label || state.failed) || state.busy || !needRater()) return;
   const it = cur();
   try {
     await busy(async () => {

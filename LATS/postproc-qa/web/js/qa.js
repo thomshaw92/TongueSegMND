@@ -22,12 +22,10 @@ export const TSV_COLUMNS = ['pass', 'item', 'sub', 'ses', 'status', 'decision', 
   'mri_quality', 'mri_disposition', 'seg_quality_final', 'seg_disposition', 'options_changed',
   'touched_up', 'asymmetry_pct', 'midline_mode', 'midline_shift_mm', 'midline_yaw_deg', 'midline_roll_deg',
   'cap_coverage_pct', 'il_side_ratio', 'gg_offset_mm', 'shape_flags',
-  'prior_removed_pct', 'labels', 'applied_sha256', 'labels_in_sha256', 'rater', 'updated', 'notes'];
+  'labels', 'applied_sha256', 'labels_in_sha256', 'rater', 'updated', 'notes'];
 
-// Share of the network's tongue the atlas prior removed (LATS sst/prior_refine.json); the threshold is provisional.
-export const PRIOR_FLAG_PCT = 8;
-export const priorRemovedPct = (j) => (j && j.dl_foreground_voxels > 0
-  ? 100 * (j.dl_foreground_voxels - j.refined_foreground_voxels) / j.dl_foreground_voxels : null);
+export const LIKELY_EXCLUDE = { atlas_failed: 'atlas step failed' };
+export const likelyExclude = (flags) => (flags || []).map(f => LIKELY_EXCLUDE[f]).find(Boolean) || null;
 
 const entities = (name) => name.replace(/\.nii(\.gz)?$/, '').split('_');
 
@@ -47,8 +45,8 @@ export function sesOf(imageName) {
   return m ? m[1] : null;
 }
 
-// sha256(parts) gives a file's hex digest, or null if it is missing.
-export async function discover(list, readJson, sha256) {
+// sha256(parts) gives a file's hex digest, or null if it is missing; readText(parts) a file's text, or null.
+export async function discover(list, readJson, sha256, readText = async () => null) {
   const items = [];
   for (const kind of ['longitudinal', 'cross-sectional']) {
     for (const run of (await list([...LATS_DIR, kind])).filter(e => e.kind === 'directory' && e.name.startsWith('sub-')).map(e => e.name).sort()) {
@@ -59,10 +57,10 @@ export async function discover(list, readJson, sha256) {
       const [sub, ses] = run.split('_');
       const qaFolder = [...QA_DIR, sub, ...(ses ? [ses] : []), 'anat'];
       const pre = (await list([...base, 'pre_qa'])).map(e => e.name);
-      const labels = templateLabelsName(sub, ses), prior = sst.includes('prior_refine.json') ? [...base, 'sst', 'prior_refine.json'] : null;
+      const labels = templateLabelsName(sub, ses);
       const flags = (await list([...base, 'qc'])).some(e => e.name === 'flags.json') ? [...base, 'qc', 'flags.json'] : null;
       const prob = sst.includes('sst_seg_tongue_prob.nii.gz') ? [...base, 'sst', 'sst_seg_tongue_prob.nii.gz'] : null;
-      const template = { pass: 'template', id: run, sub, ses: ses || null, image: [...base, 'sst', 'T_template0.nii.gz'], prior, flags, prob,
+      const template = { pass: 'template', id: run, sub, ses: ses || null, image: [...base, 'sst', 'T_template0.nii.gz'], flags, prob,
         fixImage: sst.includes('T_template0_tongueN4.nii.gz') ? [...base, 'sst', 'T_template0_tongueN4.nii.gz'] : null,
         labelsIn: [...base, 'sst', seg],
         midline: pre.includes('midline.json') ? [...base, 'pre_qa', 'midline.json'] : sst.includes('midline.json') ? [...base, 'sst', 'midline.json'] : null,
@@ -70,20 +68,21 @@ export async function discover(list, readJson, sha256) {
       template.templateSha = await sha256(template.image); template.labelsInSha = await sha256(template.labelsIn);
       items.push(template);
       const runInfo = await readJson([...base, 'lats_run.json']);
+      const given = ((await readText([...base, 'inputs.txt'])) || '').split(/\r?\n/);
       // Sessions open only while qa_applied.json matches the QA labels and record on disk.
       const done = await readJson([...base, 'qa_applied.json']);
       const applied = !!done && done.sha256 === await sha256([...qaFolder, labels])
         && done.sidecar_sha256 === await sha256([...qaFolder, sidecarName(labels)]);
       const appliedSha = applied ? `${done.sha256} ${done.sidecar_sha256}` : null;
       for (const tp of (runInfo && runInfo.timepoints) || []) {
-        const imageName = String(tp.image).split('/').pop();
+        const imageName = String(given[tp.index] || tp.image).split('/').pop();
         const tses = sesOf(imageName);
         if (!tses) continue;
         const single = kind === 'cross-sectional';
         const sLabels = labelsName(imageName, single ? 'qasingle' : 'qa');
         const labelsIn = [...base, 'labels', `tp${String(tp.index).padStart(2, '0')}.nii.gz`];
         const session = { pass: 'session', id: `${sub}_${tses}${single ? '_single' : ''}`, sub, ses: tses, image: [sub, tses, 'anat', imageName],
-          labelsIn, midline: null, prior, flags, qaFolder: [...QA_DIR, sub, tses, 'anat'], labels: sLabels, sidecar: sidecarName(sLabels),
+          labelsIn, midline: null, flags, qaFolder: [...QA_DIR, sub, tses, 'anat'], labels: sLabels, sidecar: sidecarName(sLabels),
           applied, appliedSha, labelsInSha: applied ? await sha256(labelsIn) : null };
         items.push(session);
         template.sessions.push(session);
@@ -102,8 +101,9 @@ export function newRecord(item) {
 }
 
 export function stale(item, r) {
-  if (item.pass === 'template') return (!!r.template_sha256 && r.template_sha256 !== item.templateSha) || (!!r.labels_in_sha256 && r.labels_in_sha256 !== item.labelsInSha);
-  return item.applied && ((!!r.applied_sha256 && r.applied_sha256 !== item.appliedSha) || (r.status === 'done' && !!r.labels_in_sha256 && r.labels_in_sha256 !== item.labelsInSha));
+  const changed = (was, now) => !!was && !!now && was !== now;
+  if (item.pass === 'template') return changed(r.template_sha256, item.templateSha) || changed(r.labels_in_sha256, item.labelsInSha);
+  return item.applied && (changed(r.applied_sha256, item.appliedSha) || (r.status === 'done' && changed(r.labels_in_sha256, item.labelsInSha)));
 }
 
 export function touch(record, rater, action, now = new Date()) {

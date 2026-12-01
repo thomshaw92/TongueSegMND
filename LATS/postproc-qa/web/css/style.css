@@ -51,7 +51,7 @@ input[type=range].big::-webkit-slider-thumb { -webkit-appearance: none; width: 2
 .stepbody { display: none; } .stepbody.on { display: block; }
 .grades { display: flex; gap: 6px; } .grades button { flex: 1; font-size: 16px; font-weight: 600; }
 .grades button.sel { background: #1f4f75; border-color: var(--accent); }
-.anchor { font-size: 13px; color: var(--muted); min-height: 2.8em; margin: 6px 0; }
+.anchor { font-size: 13px; color: var(--muted); min-height: 2.8em; margin: 6px 0; } .anchor.flag { color: var(--flag); }
 .row { display: flex; gap: 8px; margin: 8px 0; flex-wrap: wrap; }
 .nav { display: flex; justify-content: space-between; margin-top: 10px; }
 label.ctl { display: block; margin: 6px 0 2px; }

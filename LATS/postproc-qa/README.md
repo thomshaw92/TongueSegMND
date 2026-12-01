@@ -1,7 +1,7 @@
 # Tongue segmentation post-processing QA
 
-A client-side web tool for quality control of LATS segmentations, in Chrome or Edge. Images are
-processed in the browser and never leave your machine.
+A web app for checking and correcting LATS segmentations, in Chrome or Edge. It runs in the
+browser and does not upload images.
 
 ## Run
 
@@ -12,9 +12,14 @@ npm run serve
 Then open http://localhost:8000, enter your initials and open a BIDS folder whose `derivatives/lats`
 holds LATS outputs. The app has two streams, done in order.
 
-1. **Templates**, one per run, in five steps: rate the template and each session's scan (no labels shown),
-   correct the surface (moving or turning the whole segmentation first if it sits off), follow the dorsum and smooth, check the midline, then rate the corrected labels and
-   decide (include, edit by hand in the app or in ITK-SNAP, or exclude). When the templates are done, re-apply
+1. **Templates**, one per run, in five steps:
+   1. rate the template and each session's scan, with no labels shown;
+   2. correct the surface, first moving or turning the whole segmentation if it is out of place;
+   3. follow the dorsum and smooth;
+   4. check the midline;
+   5. rate the corrected labels and decide: include, edit by hand (in the app or in ITK-SNAP), or exclude.
+
+   When the templates are done, re-apply
    them with LATS (`--qa-labels`, or `lats_submit.sh --qa` on a cluster). LATS re-applies only templates marked
    include, and uses the midline saved with each one.
 2. **Sessions**, which open once LATS has re-applied a template: rate how well the re-applied labels fit each
