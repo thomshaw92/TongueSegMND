@@ -15,10 +15,11 @@ Required:
 Slurm:
   -p, --partition NAME
   -A, --account NAME
-  -c, --cpus N             CPUs per run, also passed to LATS as -j (default: 1;
-                           only 1 gives identical results when a run is repeated)
+  -c, --cpus N             CPUs per run (default: 8; 1 with --qa). The atlas step registers
+                           this many atlases at once; the rest of LATS runs on
+                           one thread (-j 1), so a repeated run gives identical results
   -m, --mem SIZE           memory per run (default: 16G)
-  -t, --time T             time limit per run (default: 04:00:00)
+  -t, --time T             time limit per run (default: 08:00:00)
   -P, --max-parallel N     runs at once (default: 20)
   -J, --job-name NAME      (default: lats)
       --tasks SPEC         which lines to run, as a Slurm array range such as
@@ -32,12 +33,12 @@ Slurm:
   -h, --help               show this help
 
 LATS options: everything after "--" replaces the default
-  -M T1w -n --prior-refine --prior-probs
+  -M T1w -n --prior-refine
 -o, -j and the images are set per run, so leave them out.
 
 The list is copied into the logs folder at submission and the tasks read that
-copy, so remaking the lists does not change a running job. A run whose
-stats/volumes.csv exists is skipped, so resubmitting a list only redoes the
+copy, so remaking the lists does not change a running job. A finished run
+(qc/flags.json exists) is skipped, so resubmitting a list only redoes the
 missing runs. With --qa, a run is skipped when its qa_applied.json matches
 the QA labels and their record; a run whose re-apply failed is redone with
 --qa, as a submit without --qa refuses a folder that has been through QA.
@@ -50,9 +51,9 @@ abs() { case $1 in /*) echo "$1" ;; *) echo "$PWD/$1" ;; esac; }
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 task=$here/lats_task.sh
-list= sif= partition= account= cpus=1 mem=16G time=04:00:00 maxpar=20 name=lats
+list= sif= partition= account= cpus= mem=16G time=08:00:00 maxpar=20 name=lats
 tasks= logs=lats_logs extra= dry=0 qa=
-lats_args=(-M T1w -n --prior-refine --prior-probs)
+lats_args=(-M T1w -n --prior-refine)
 
 while [ $# -gt 0 ]; do
   case $1 in
@@ -81,12 +82,13 @@ done
 [ -s "$list" ] || die "list is missing or empty: $list"
 [ -f "$sif" ] || die "no such image: $sif"
 [ -r "$task" ] || die "lats_task.sh must sit next to lats_submit.sh ($task)"
+cpus=${cpus:-$([ -n "$qa" ] && echo 1 || echo 8)}
 [[ $cpus =~ ^[1-9][0-9]*$ ]] || die "--cpus must be a positive whole number"
 [[ $maxpar =~ ^[1-9][0-9]*$ ]] || die "--max-parallel must be a positive whole number"
 awk -F'\t' 'NF < 4 || ($2 != "longitudinal" && $2 != "cross-sectional") { exit 1 }' "$list" \
   || die "$list is not a list from lats_make_lists.sh"
 for a in "${lats_args[@]}"; do
-  case $a in -o|--output-prefix|-j|--n-procs) die "LATS option $a is set per run; leave it out" ;; esac
+  case $a in -o|-o?*|--output-prefix|--output-prefix=*|-j|-j?*|--n-procs|--n-procs=*) die "LATS option $a is set per run; leave it out" ;; esac
 done
 [ ${#lats_args[@]} -gt 0 ] || die "no LATS options after --"
 [ -z "$qa" ] || { [ -d "$qa" ] || die "no such QA directory: $qa"; qa=$(cd "$qa" && pwd -P); }
@@ -96,7 +98,7 @@ sif=$(abs "$sif")
 logs=$(abs "$logs")
 n=$(grep -c '' "$list")
 tasks=${tasks:-1-$n}
-frozen=$logs/${name}_$(date +%Y%m%d-%H%M%S)_$(basename "$list")
+frozen=$logs/${name}_$(date +%Y%m%d-%H%M%S)_$$_$(basename "$list")
 
 cmd=(sbatch --parsable --job-name="$name" --array="${tasks}%${maxpar}"
      --cpus-per-task="$cpus" --mem="$mem" --time="$time"

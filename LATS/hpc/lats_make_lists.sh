@@ -42,7 +42,7 @@ Options:
                               all     every subject, longitudinal ones too,
                               none    no cross-sectional runs
       --cross-session LABEL   session used for cross-sectional runs (default: 01)
-      --skip-done             leave out runs whose stats/volumes.csv already exists
+      --skip-done             leave out finished runs (qc/flags.json exists)
                               (with --qa: whose qa_applied.json matches the QA labels)
       --qa DIR                QA mode: list only runs with corrected template labels in DIR
                               (the QA app's derivatives/lats-qa), for lats_submit.sh --qa
@@ -139,7 +139,11 @@ qa_applied() {
 same_inputs() {
   local d=$1
   shift
-  [ ! -f "$d/inputs.txt" ] || [ "$(cat "$d/inputs.txt")" = "$(printf '%s\n' "$@")" ] || { echo "sessions changed, rerun with --overwrite: $d" >&2; return 1; }
+  [ ! -f "$d/inputs.txt" ] || [ "$(cat "$d/inputs.txt")" = "$(printf '%s\n' "$@")" ] && return
+  if [ -e "$d/qa_applied.json" ] || [ -e "$d/pre_qa" ]; then
+    echo "sessions changed in a run that has been through QA, which LATS does not overwrite: move $d aside, rerun, and redo its QA" >&2
+  else echo "sessions changed: resubmit just this line (--tasks) with --overwrite added to the LATS options after --: $d" >&2; fi
+  return 1
 }
 
 emit() {
@@ -152,11 +156,11 @@ emit() {
       n_noqa=$((n_noqa + 1))
       return 1
     fi
-    if [ "$skip_done" = 1 ] && qa_applied "$dir" "$q" && [ -s "$dir/stats/volumes.csv" ] && same_inputs "$dir" "$@"; then
+    if [ "$skip_done" = 1 ] && qa_applied "$dir" "$q" && [ -f "$dir/qc/flags.json" ] && same_inputs "$dir" "$@"; then
       n_done=$((n_done + 1))
       return 1
     fi
-  elif [ "$skip_done" = 1 ] && [ -s "$dir/stats/volumes.csv" ] && same_inputs "$dir" "$@"; then
+  elif [ "$skip_done" = 1 ] && [ -f "$dir/qc/flags.json" ] && same_inputs "$dir" "$@"; then
     n_done=$((n_done + 1))
     return 1
   fi

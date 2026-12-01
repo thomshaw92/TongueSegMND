@@ -37,10 +37,12 @@ qa_applied() {
   else grep -q '"sidecar_sha256": null' "$1/qa_applied.json"; fi
 }
 case " $* " in *" --overwrite "*) ow=1 ;; *) ow=0 ;; esac
-if [ "$ow" = 0 ] && [ -s "$out/stats/volumes.csv" ]; then
+if [ "$ow" = 0 ] && [ -f "$out/qc/flags.json" ]; then
   if [ ! -f "$out/inputs.txt" ]; then echo "note: no inputs.txt in $out, sessions not checked"
   elif [ "$(cat "$out/inputs.txt")" != "$(printf '%s\n' "${imgs[@]}")" ]; then
-    echo "sessions changed, rerun with --overwrite: $out" >&2
+    if [ -e "$out/qa_applied.json" ] || [ -e "$out/pre_qa" ]; then
+      echo "sessions changed in a run that has been through QA, which LATS does not overwrite: move $out aside, rerun, and redo its QA" >&2
+    else echo "sessions changed: resubmit just this line (--tasks) with --overwrite added to the LATS options after --: $out" >&2; fi
     exit 1
   fi
 fi
@@ -52,14 +54,14 @@ if [ -n "${LATS_QA_DIR:-}" ]; then
     exit 0
   fi
   want=$qa_file
-  if qa_applied "$out" "$qa_file" && [ -s "$out/stats/volumes.csv" ]; then
+  if qa_applied "$out" "$qa_file" && [ -f "$out/qc/flags.json" ]; then
     echo "QA labels already applied: $qa_file"
     exit 0
   fi
   qa_args=(--qa-labels "$qa_file")
   echo "qa labels: $qa_file"
-elif [ "$ow" = 0 ] && [ -s "$out/stats/volumes.csv" ]; then
-  echo "already done, skipping: $out/stats/volumes.csv exists"
+elif [ "$ow" = 0 ] && [ -f "$out/qc/flags.json" ]; then
+  echo "already done, skipping: $out/qc/flags.json exists"
   exit 0
 fi
 for img in "${imgs[@]}"; do
@@ -70,18 +72,24 @@ for k in "${!imgs[@]}"; do imgs[k]=$(readlink -f "${imgs[k]}"); done
 [ -z "$want" ] || qa_args=(--qa-labels "$(readlink -f "$want")")
 command -v apptainer >/dev/null || { echo "apptainer not found on PATH" >&2; exit 1; }
 mkdir -p "$out"
-printf '%s\n' "${given[@]}" >"$out/inputs.txt"
+if command -v flock >/dev/null; then
+  exec 9>"$out/.lats.lock"
+  rc=0; flock -n 9 || rc=$?
+  if [ "$rc" = 1 ]; then echo "another task is running LATS in $out; not starting a second one" >&2; exit 1; fi
+  [ "$rc" = 0 ] || echo "note: could not lock $out (flock exit code $rc), running without a lock"
+fi
 
 binds=
 while read -r dir; do binds+="$dir:$dir:ro,"; done < <(for f in "${imgs[@]}" "${qa_args[@]:1}"; do dirname "$f"; done | sort -u)
 binds+=$(dirname "$out")
 
-export APPTAINERENV_OMP_NUM_THREADS=$cpus
-export APPTAINERENV_MKL_NUM_THREADS=$cpus
-export APPTAINERENV_OPENBLAS_NUM_THREADS=$cpus
+export APPTAINERENV_OMP_NUM_THREADS=1
+export APPTAINERENV_MKL_NUM_THREADS=1
+export APPTAINERENV_OPENBLAS_NUM_THREADS=1
 export APPTAINERENV_NIPYPE_NO_ET=1
+export APPTAINERENV_LATS_ATLAS_THREADS=$cpus
 
-cmd=(apptainer run --cleanenv --bind "$binds" "$sif" -o "$out" -j "$cpus" "$@" "${qa_args[@]}" "${imgs[@]}")
+cmd=(apptainer run --cleanenv --bind "$binds" "$sif" -o "$out" -j 1 "$@" "${qa_args[@]}" "${imgs[@]}")
 printf 'command:'
 printf ' %q' "${cmd[@]}"
 echo
@@ -91,8 +99,9 @@ rc=0
 echo "end: $(date '+%Y-%m-%d %H:%M:%S'), lats exit code $rc"
 applied=yes
 [ -z "$want" ] || qa_applied "$out" "$want" || applied=no
-if [ "$rc" -ne 0 ] || [ ! -s "$out/stats/volumes.csv" ] || [ "$applied" = no ]; then
-  echo "FAILED: $id (lats exit code $rc; stats/volumes.csv present: $([ -s "$out/stats/volumes.csv" ] && echo yes || echo no)${want:+; QA labels applied: $applied})" >&2
+if [ "$rc" -ne 0 ] || [ ! -f "$out/qc/flags.json" ] || [ "$applied" = no ]; then
+  echo "FAILED: $id (lats exit code $rc; qc/flags.json present: $([ -f "$out/qc/flags.json" ] && echo yes || echo no)${want:+; QA labels applied: $applied})" >&2
   exit 1
 fi
+printf '%s\n' "${given[@]}" >"$out/inputs.txt"
 echo "done: $out/stats/volumes.csv"

@@ -35,13 +35,18 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ "$STUB_MODE" = ok ]; then
-  mkdir -p "$out/stats"; echo x > "$out/stats/volumes.csv"
+  mkdir -p "$out/stats" "$out/qc"; echo x > "$out/stats/volumes.csv"; echo {} > "$out/qc/flags.json"
   if [ -n "${qa:-}" ]; then
     h() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -d' ' -f1; }
     j=${qa%.nii.gz}.json
     printf '{"sha256": "%s", "sidecar_sha256": "%s"}\\n' "$(h "$qa")" "$(h "$j")" > "$out/qa_applied.json"
   fi
 fi
+"""
+
+
+FLOCK = """#!/usr/bin/env bash
+exit "${STUB_FLOCK:-0}"
 """
 
 
@@ -76,7 +81,7 @@ def bids(tmp_path):
 def env(tmp_path):
     stubs = tmp_path / "stubs"
     stubs.mkdir()
-    for name, body in {"sbatch": SBATCH, "apptainer": APPTAINER}.items():
+    for name, body in {"sbatch": SBATCH, "apptainer": APPTAINER, "flock": FLOCK}.items():
         p = stubs / name
         p.write_text(body)
         p.chmod(p.stat().st_mode | stat.S_IEXEC)
@@ -133,7 +138,7 @@ def test_lists_options(bids, env, tmp_path):
     assert len(_rows(tmp_path / "c/longitudinal.tsv")[0][3:]) == 2
     assert "ses-10\tbeyond --max-sessions 2" in (tmp_path / "c/excluded.tsv").read_text()
 
-    done = bids / "derivatives/lats/longitudinal/sub-01/stats/volumes.csv"
+    done = bids / "derivatives/lats/longitudinal/sub-01/qc/flags.json"
     done.parent.mkdir(parents=True)
     done.write_text("x")
     _run("lats_make_lists.sh", "-b", bids, "-o", "d", "--skip-done", env=env, cwd=tmp_path)
@@ -157,7 +162,7 @@ def test_submit_and_task(bids, env, tmp_path):
     assert "submitted array job 4242" in r.stdout
     args = Path(env["STUB_LOG"]).read_text().splitlines()
     for a in ["--array=1-2%5", "--cpus-per-task=4", "--partition=cpu", str(HPC / "lats_task.sh"),
-              str(sif), "-M", "T1w", "--prior-probs"]:
+              str(sif), "-M", "T1w", "--prior-refine"]:
         assert a in args
     frozen = Path(args[args.index(str(HPC / "lats_task.sh")) + 1])
     assert frozen.read_text() == lst.read_text()
@@ -170,6 +175,15 @@ def test_submit_and_task(bids, env, tmp_path):
     lats = ["-M", "T1w", "--prior-refine"]
     r = _run("lats_task.sh", frozen, sif, *lats, env=env, cwd=tmp_path, extra_env=slurm, ok=False)
     assert r.returncode == 1 and "FAILED: sub-06" in r.stderr
+    assert not (Path(_rows(frozen)[1][2]) / "inputs.txt").exists(), "inputs.txt marks a run that finished"
+    Path(_rows(frozen)[1][2], "stats").mkdir()
+    Path(_rows(frozen)[1][2], "stats/volumes.csv").write_text("left by a run that stopped after the stats")
+    r = _run("lats_task.sh", frozen, sif, *lats, env=env, cwd=tmp_path, extra_env=slurm, ok=False)
+    assert "FAILED: sub-06" in r.stderr and "qc/flags.json present: no" in r.stderr, "volumes.csv alone is not a finished run"
+    r = _run("lats_task.sh", frozen, sif, *lats, env=env, cwd=tmp_path, extra_env={**slurm, "STUB_FLOCK": "1"}, ok=False)
+    assert r.returncode == 1 and "another task is running LATS" in r.stderr and "FAILED" not in r.stderr
+    r = _run("lats_task.sh", frozen, sif, *lats, env=env, cwd=tmp_path, extra_env={**slurm, "STUB_FLOCK": "71"}, ok=False)
+    assert "running without a lock" in r.stdout and "FAILED: sub-06" in r.stderr
 
     r = _run("lats_task.sh", frozen, sif, *lats, env=env, cwd=tmp_path,
              extra_env={**slurm, "STUB_MODE": "ok"})
@@ -178,7 +192,7 @@ def test_submit_and_task(bids, env, tmp_path):
     binds = call[3].split(",")
     assert call[:3] == ["run", "--cleanenv", "--bind"] and binds[-1] == str(Path(row[2]).parent)
     assert sorted(binds[:-1]) == sorted({f"{Path(x).parent}:{Path(x).parent}:ro" for x in row[3:]})
-    assert call[4:] == [str(sif), "-o", row[2], "-j", "4", *lats, *row[3:]]
+    assert call[4:] == [str(sif), "-o", row[2], "-j", "1", *lats, *row[3:]]
     assert "done:" in r.stdout
 
     Path(env["STUB_LOG"]).unlink()
@@ -290,6 +304,12 @@ def test_task_checks_sessions(bids, env, tmp_path):
     assert "sessions changed" in r.stderr
     assert len(_rows(tmp_path / "lists/longitudinal.tsv")[0]) == 6
     r = task(ok=False)
-    assert r.returncode == 1 and "sessions changed, rerun with --overwrite" in r.stderr
+    assert r.returncode == 1 and "sessions changed: resubmit just this line (--tasks) with --overwrite" in r.stderr
+    (out / "pre_qa").mkdir()
+    r = task(ok=False)
+    assert r.returncode == 1 and "through QA" in r.stderr and "--overwrite" not in r.stderr
+    r = _run("lats_make_lists.sh", "-b", bids, "-o", "lists", "--skip-done", env=env, cwd=tmp_path)
+    assert "through QA" in r.stderr and "--overwrite" not in r.stderr
+    (out / "pre_qa").rmdir()
     task("--overwrite")
     assert len((out / "inputs.txt").read_text().splitlines()) == 3
