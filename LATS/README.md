@@ -79,7 +79,10 @@ session.
   `warp_volume_ratio`), the template being the mean of the sessions, and image quality around the session's labels
   (`cnr`: tongue against a 3 mm band around it, in units of the tongue's robust SD; `edge_sharpness`: steepest intensity
   change at the tongue boundary per unit of that contrast, 1/mm; `cv_<muscle>`: robust coefficient of variation inside
-  each muscle; `tongue_in_scan`). `tongue_scale` and `warp_*` are part of the measured volume change.
+  each muscle; `tongue_in_scan`). `tongue_scale` and `warp_*` are part of the measured volume change. In a run of two
+  or more sessions, a session whose tongue is shifted more than 5 mm or rotated more than 2.25 degrees from the
+  template, or whose mean warp exceeds 2 mm, is flagged `position_tpNN`: its tongue or jaw position may differ from the
+  other sessions.
 - `<run>_flags.json`: provisional checks of the run.
 - `<run>_template.nii.gz` and `<run>_template_labels.nii.gz`: the template and its final labels.
 - `sub-X_ses-Y_labels.nii.gz`: the labels in each session's native space.

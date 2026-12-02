@@ -24,6 +24,15 @@ FIELDS = (["timepoint", "head_scale", "head_rotation_deg", "head_shift_mm", "ton
           + [f"cv_{n.replace(' ', '_')}" for n in TONGUE_LABELS.values()] + ["tongue_in_scan"])
 
 
+POSITION_LIMITS = {"tongue_shift_mm": 5.0, "tongue_rotation_deg": 2.25, "warp_mean_mm": 2.0}
+
+
+def position_flags(rows: list[dict]) -> list[str]:
+    """position_tpNN for each session of a multi-session run beyond any position limit."""
+    over = lambda r: any(r.get(k) not in (None, "") and float(r[k]) > v for k, v in POSITION_LIMITS.items())
+    return [f"position_tp{int(r['timepoint']):02d}" for r in rows if over(r)] if len(rows) > 1 else []
+
+
 def final_labels(out: Path) -> Path:
     """The run's final template labels: the QA labels after a re-apply, otherwise the last step that ran."""
     run = json.loads(manifest_path(out).read_text())

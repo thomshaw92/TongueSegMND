@@ -11,7 +11,7 @@ import scipy.io as sio
 from scipy import ndimage as ndi
 
 from lats.arrange import arrange
-from lats.metrics import image_quality, session_metrics
+from lats.metrics import image_quality, position_flags, session_metrics
 
 
 def _mat(path, linear, shift):
@@ -96,3 +96,19 @@ def test_arrange_writes_the_session_metrics_once(tmp_path):
     (out / "details/stats/sessions.csv").write_text("timepoint,kept\n0,yes\n1,yes\n")
     arrange(out)
     assert list(csv.DictReader(open(out / "sub-01_sessions.csv")))[0]["kept"] == "yes", "measured once, then kept"
+
+
+def test_sessions_far_from_the_mean_are_flagged(tmp_path):
+    rows = [{"timepoint": "0", "tongue_shift_mm": "1.0", "tongue_rotation_deg": "1.0", "warp_mean_mm": "1.0", "head_scale": "0.9"},
+            {"timepoint": "1", "tongue_shift_mm": "6.0", "tongue_rotation_deg": "", "warp_mean_mm": ""},
+            {"timepoint": "2", "tongue_shift_mm": "1.0", "tongue_rotation_deg": "2.4", "warp_mean_mm": "1.0"},
+            {"timepoint": "3", "tongue_shift_mm": "1.0", "tongue_rotation_deg": "1.0", "warp_mean_mm": "2.3"}]
+    assert position_flags(rows) == ["position_tp01", "position_tp02", "position_tp03"]
+    assert position_flags(rows[1:2]) == [], "a single session has nothing to differ from"
+    out = _run(tmp_path)
+    arrange(out)
+    flags = json.loads((out / "sub-01_flags.json").read_text())
+    assert flags["flags"] == ["position_tp01"] and flags["limits"]["tongue_rotation_deg"] == 2.25
+    assert json.loads((out / "details/qc/flags.json").read_text())["flags"] == flags["flags"]
+    arrange(out)
+    assert json.loads((out / "sub-01_flags.json").read_text())["flags"] == flags["flags"], "not added twice"

@@ -13,7 +13,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-from .metrics import final_labels, write_session_metrics
+from .metrics import POSITION_LIMITS, final_labels, position_flags, write_session_metrics
 from .utils.paths import (OLD_LAYOUT, details_dir, flags_path, intermediate_dir, labels_dir, manifest_path, qc_dir, sst_dir,
                           stats_dir, work_zip)
 
@@ -134,6 +134,10 @@ def arrange(out: Path, zip_work: bool = True) -> None:
     if zip_work:
         pack(out)
     flags = json.loads(flags_path(out).read_text())
+    rows = list(csv.DictReader(open(stats_dir(out) / "sessions.csv")))
+    flags["flags"] = [f for f in flags.get("flags", []) if not f.startswith("position_")] + position_flags(rows)
+    flags["limits"] = {**flags.get("limits", {}), **POSITION_LIMITS}
+    flags_path(out).write_text(json.dumps(flags, indent=2) + "\n")
     flags["session_names"] = {f"tp{i:02d}": s for i, s in enumerate(ses)}
     (out / f"{prefix}_flags.json").write_text(json.dumps(flags, indent=2) + "\n")
 
