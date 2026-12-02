@@ -220,7 +220,7 @@ async function openRoot(handle) {
   await idb('readwrite', s => s.put(handle, 'root')).catch(() => {});
   status('Looking for LATS outputs...');
   state.items = await Q.discover(list, readJson, sha256, readText);
-  if (!state.items.length) { status('No LATS outputs found under derivatives/lats in this folder.'); return; }
+  if (!state.items.length) { status('No LATS outputs found under derivatives/lats in this folder. Runs from an older LATS need python -m lats.arrange first.'); return; }
   state.records = {};
   for (const it of state.items) state.records[keyOf(it)] = (await readJson([...it.qaFolder, it.sidecar])) || Q.newRecord(it);
   state.seen = Object.fromEntries(Object.entries(state.records).map(([k, r]) => [k, r.updated]));
@@ -467,9 +467,11 @@ function updateQc() {
   });
   $('qcTitle').textContent = state.pass === 'session' ? 'QC of the labels' : `QC ${$('showCorrected').checked ? 'after' : 'before'} the fixes`;
   const f = shapeRecord().shape_flags, lx = state.pass === 'template' && Q.likelyExclude(state.latsFlags);
+  const pos = state.pass === 'session' && Q.positionDiffers(state.latsFlags, cur().tp);
   $('flagNote').textContent = (lx ? `Likely exclude: ${lx} (the atlases did not line up with this tongue, so these labels are the network's alone). ` : '')
+    + (pos ? 'Position differs from this person\'s other sessions: compare the jaw and tongue position with theirs before including. ' : '')
     + (f ? `Flags: ${f}. Check them before including.` : 'No flags.');
-  $('flagNote').classList.toggle('flag', !!lx);
+  $('flagNote').classList.toggle('flag', !!(lx || pos));
 }
 
 function shapes(labR) {

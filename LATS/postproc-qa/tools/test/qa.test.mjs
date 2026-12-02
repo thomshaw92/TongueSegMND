@@ -3,24 +3,30 @@ import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import * as Q from '../../web/js/qa.js';
 
+const L = 'derivatives/lats/longitudinal/sub-01', C = 'derivatives/lats/cross-sectional/sub-03_ses-01';
 const tree = {
-  'derivatives/lats/longitudinal': ['sub-01/', 'sub-02/', 'notes.txt'],
-  'derivatives/lats/longitudinal/sub-01/sst': ['T_template0.nii.gz', 'sst_seg.nii.gz', 'sst_seg_refined.nii.gz', 'sst_seg_autofix.nii.gz', 'T_template0_tongueN4.nii.gz', 'sst_seg_tongue_prob.nii.gz', 'midline.json'],
-  'derivatives/lats/longitudinal/sub-01/qc': ['flags.json'],
-  'derivatives/lats/longitudinal/sub-01/pre_qa': ['midline.json'],
-  'derivatives/lats/cross-sectional/sub-03_ses-01': ['sst/', 'qa_applied.json'],
-  'derivatives/lats/longitudinal/sub-02/sst': ['sst_seg.nii.gz'],
+  'derivatives/lats/longitudinal': ['sub-01/', 'sub-02/', 'sub-04/', 'notes.txt'],
+  [L]: ['details/', 'qc/', 'inputs.txt', 'work.zip', 'sub-01_flags.json', 'sub-01_template.nii.gz', 'sub-01_template_labels.nii.gz',
+    'sub-01_ses-01_labels.nii.gz', 'sub-01_ses-2_labels.nii.gz', 'sub-01_volumes.csv'],
+  [`${L}/details/sst`]: ['T_template0.nii.gz', 'sst_seg.nii.gz', 'sst_seg_refined.nii.gz', 'sst_seg_autofix.nii.gz', 'T_template0_tongueN4.nii.gz', 'sst_seg_tongue_prob.nii.gz', 'midline.json'],
+  [`${L}/details/pre_qa`]: ['midline.json'],
+  'derivatives/lats/longitudinal/sub-02': ['details/'],
+  'derivatives/lats/longitudinal/sub-02/details/sst': ['sst_seg.nii.gz'],
+  'derivatives/lats/longitudinal/sub-04': ['sst/', 'qc/', 'lats_run.json'],
+  'derivatives/lats/longitudinal/sub-04/sst': ['T_template0.nii.gz', 'sst_seg.nii.gz'],
   'derivatives/lats/cross-sectional': ['sub-03_ses-01/'],
-  'derivatives/lats/cross-sectional/sub-03_ses-01/sst': ['T_template0.nii.gz', 'sst_seg.nii.gz'],
+  [C]: ['details/', 'sub-03_ses-01_template.nii.gz', 'sub-03_ses-01_labels.nii.gz'],
+  [`${C}/details`]: ['sst/', 'qa_applied.json'],
+  [`${C}/details/sst`]: ['T_template0.nii.gz', 'sst_seg.nii.gz'],
 };
 const runs = {
-  'derivatives/lats/longitudinal/sub-01/lats_run.json': { timepoints: [
+  [`${L}/details/lats_run.json`]: { timepoints: [
     { index: 0, image: '/in/sub-01_ses-01_acq-mp2rage_T1w.nii.gz' }, { index: 1, image: '/in/sub-01_ses-2_T1w.nii.gz' }] },
-  'derivatives/lats/cross-sectional/sub-03_ses-01/lats_run.json': { timepoints: [{ index: 0, image: '/x/sub-03_ses-01_T1w.nii.gz' }] },
-  'derivatives/lats/cross-sectional/sub-03_ses-01/qa_applied.json': { sha256: 'L3', sidecar_sha256: 'S3' },
+  [`${C}/details/lats_run.json`]: { timepoints: [{ index: 0, image: '/x/sub-03_ses-01_T1w.nii.gz' }] },
+  [`${C}/details/qa_applied.json`]: { sha256: 'L3', sidecar_sha256: 'S3' },
 };
 const QA3 = 'derivatives/lats-qa/sub-03/ses-01/anat/sub-03_ses-01_space-sst_desc-qa_dseg';
-const sha = async (p) => ({ [QA3 + '.nii.gz']: 'L3', [QA3 + '.json']: 'S3', 'derivatives/lats/cross-sectional/sub-03_ses-01/labels/tp00.nii.gz': 'T3' })[p.join('/')] || null;
+const sha = async (p) => ({ [QA3 + '.nii.gz']: 'L3', [QA3 + '.json']: 'S3', [`${C}/sub-03_ses-01_labels.nii.gz`]: 'T3' })[p.join('/')] || null;
 const list = async (p) => (tree[p.join('/')] || []).map(n => ({ name: n.replace(/\/$/, ''), kind: n.endsWith('/') ? 'directory' : 'file' }));
 const readJson = async (p) => runs[p.join('/')] || null;
 
@@ -37,43 +43,47 @@ test('discover finds templates and sessions, skips incomplete runs', async () =>
     ['template:sub-01', 'session:sub-01_ses-01', 'session:sub-01_ses-2', 'template:sub-03_ses-01', 'session:sub-03_ses-01_single']);
   const t = items[0];
   assert.strictEqual(t.labelsIn.at(-1), 'sst_seg_refined.nii.gz', 'the untrimmed labels, so the app can redo the fixes');
-  assert.strictEqual(t.image.at(-1), 'T_template0.nii.gz', 'raters see the ordinary template');
+  assert.deepStrictEqual(t.image, ['derivatives', 'lats', 'longitudinal', 'sub-01', 'sub-01_template.nii.gz'], 'raters see the ordinary template');
+  assert.deepStrictEqual(t.labelsIn.slice(-3), ['details', 'sst', 'sst_seg_refined.nii.gz']);
   assert.strictEqual(t.fixImage.at(-1), 'T_template0_tongueN4.nii.gz', 'the fixes use the tongue-N4 image');
   assert.strictEqual(items[3].fixImage, null);
-  assert.strictEqual(items[3].image.at(-1), 'T_template0.nii.gz');
+  assert.strictEqual(items[3].image.at(-1), 'sub-03_ses-01_template.nii.gz');
   assert.strictEqual(t.prob.at(-1), 'sst_seg_tongue_prob.nii.gz', 'tongue probability map for the confidence cut');
   assert.strictEqual(items[3].prob, null);
-  assert.deepStrictEqual(t.midline, ['derivatives', 'lats', 'longitudinal', 'sub-01', 'pre_qa', 'midline.json'], 'the original LATS plane, not a re-applied one');
+  assert.deepStrictEqual(t.midline, ['derivatives', 'lats', 'longitudinal', 'sub-01', 'details', 'pre_qa', 'midline.json'], 'the original LATS plane, not a re-applied one');
   assert.deepStrictEqual(t.qaFolder, ['derivatives', 'lats-qa', 'sub-01', 'anat']);
   const s = items[2];
   assert.deepStrictEqual(s.image, ['sub-01', 'ses-2', 'anat', 'sub-01_ses-2_T1w.nii.gz']);
-  assert.strictEqual(s.labelsIn.at(-1), 'tp01.nii.gz');
+  assert.deepStrictEqual(s.labelsIn, ['derivatives', 'lats', 'longitudinal', 'sub-01', 'sub-01_ses-2_labels.nii.gz']);
   assert.strictEqual(s.labels, 'sub-01_ses-2_desc-qa_dseg.nii.gz');
   assert.deepStrictEqual(items[3].qaFolder, ['derivatives', 'lats-qa', 'sub-03', 'ses-01', 'anat']);
   assert.deepStrictEqual([s.applied, items[4].applied, items[4].appliedSha], [false, true, 'L3 S3']);
-  assert.deepStrictEqual([items[1].labelsIn.at(-1), s.labelsInSha, items[4].labelsInSha], ['tp00.nii.gz', null, 'T3'], 'hash of the session labels LATS wrote');
+  assert.deepStrictEqual([items[1].labelsIn.at(-1), s.labelsInSha, items[4].labelsInSha], ['sub-01_ses-01_labels.nii.gz', null, 'T3'], 'hash of the session labels LATS wrote');
   assert.ok(Q.TSV_COLUMNS.includes('applied_sha256') && Q.TSV_COLUMNS.includes('labels_in_sha256'));
   const edited = await Q.discover(list, readJson, async (p) => (p.at(-1).endsWith('.json') ? 'S3' : 'L3 edited'));
   assert.deepStrictEqual([edited[4].applied, edited[4].appliedSha], [false, null], 'labels changed since LATS re-applied them');
   assert.deepStrictEqual(t.sessions.map(x => x.id), ['sub-01_ses-01', 'sub-01_ses-2'], 'the template knows its sessions');
   assert.deepStrictEqual(items[3].sessions, [items[4]]);
-  assert.deepStrictEqual(t.flags, ['derivatives', 'lats', 'longitudinal', 'sub-01', 'qc', 'flags.json']);
+  assert.deepStrictEqual(t.flags, ['derivatives', 'lats', 'longitudinal', 'sub-01', 'sub-01_flags.json']);
   assert.strictEqual(items[3].flags, null);
   assert.strictEqual(Q.likelyExclude(['atlas_retried', 'atlas_failed']), 'atlas step failed');
   assert.strictEqual(Q.likelyExclude(['atlas_retried']), null);
   assert.strictEqual(Q.likelyExclude(undefined), null);
+  assert.deepStrictEqual([items[1].tp, s.tp], [0, 1], 'sessions know their position in the run');
+  assert.deepStrictEqual([Q.positionDiffers(['position_tp01'], 1), Q.positionDiffers(['position_tp01'], 0), Q.positionDiffers(null, 1)], [true, false, false]);
   const html = readFileSync(new URL('../../web/index.html', import.meta.url), 'utf8');
   for (const reason of Object.values(Q.LIKELY_EXCLUDE)) assert.ok(html.includes(`<option>${reason}</option>`), `exclusion reason offered: ${reason}`);
+  assert.ok(html.includes('<option>tongue or jaw position differs from the other sessions</option>'));
   assert.strictEqual(items[4].labels, 'sub-03_ses-01_desc-qasingle_dseg.nii.gz');
 });
 
 test('sessions take their BIDS names from inputs.txt when LATS recorded resolved symlinks', async () => {
-  const raw = { ...runs, 'derivatives/lats/longitudinal/sub-01/lats_run.json': { timepoints: [
+  const raw = { ...runs, [`${L}/details/lats_run.json`]: { timepoints: [
     { index: 0, image: '/raw/a/T1.nii.gz' }, { index: 1, image: '/raw/b/T1.nii.gz' }] } };
   const read = async (p) => raw[p.join('/')] || null, sub01 = (items) => items.filter(i => i.pass === 'session' && i.sub === 'sub-01');
-  const given = '/bids/sub-01/ses-01/anat/sub-01_ses-01_T1w.nii.gz\n/bids/sub-01/ses-02/anat/sub-01_ses-02_T1w.nii.gz\n';
+  const given = '/bids/sub-01/ses-01/anat/sub-01_ses-01_T1w.nii.gz\n/bids/sub-01/ses-2/anat/sub-01_ses-2_T1w.nii.gz\n';
   const named = await Q.discover(list, read, sha, async (p) => (p.join('/') === 'derivatives/lats/longitudinal/sub-01/inputs.txt' ? given : null));
-  assert.deepStrictEqual(sub01(named).map(i => i.image.join('/')), ['sub-01/ses-01/anat/sub-01_ses-01_T1w.nii.gz', 'sub-01/ses-02/anat/sub-01_ses-02_T1w.nii.gz']);
+  assert.deepStrictEqual(sub01(named).map(i => i.image.join('/')), ['sub-01/ses-01/anat/sub-01_ses-01_T1w.nii.gz', 'sub-01/ses-2/anat/sub-01_ses-2_T1w.nii.gz']);
   assert.deepStrictEqual(sub01(await Q.discover(list, read, sha)).length, 0, 'without inputs.txt the raw names give no sessions');
   const short = await Q.discover(list, read, sha, async (p) => (p.at(-1) === 'inputs.txt' ? given.split('\n')[0] : null));
   assert.deepStrictEqual(sub01(short).map(i => i.ses), ['ses-01'], 'a line missing from inputs.txt falls back to the recorded name');
@@ -101,9 +111,9 @@ test('records, tsv and resume', async () => {
 });
 
 test('a template is reopened when LATS rewrites its image or starting labels', async () => {
-  const hashed = async (p) => (p.at(-2) === 'sst' ? `H:${p.at(-1)}` : sha(p));
+  const hashed = async (p) => (['sub-01_template.nii.gz', 'sst_seg_refined.nii.gz'].includes(p.at(-1)) ? `H:${p.at(-1)}` : sha(p));
   const t = (await Q.discover(list, readJson, hashed))[0];
-  assert.deepStrictEqual([t.templateSha, t.labelsInSha], ['H:T_template0.nii.gz', 'H:sst_seg_refined.nii.gz'], 'the files re-apply hashes');
+  assert.deepStrictEqual([t.templateSha, t.labelsInSha], ['H:sub-01_template.nii.gz', 'H:sst_seg_refined.nii.gz'], 'the files re-apply hashes');
   const r = { status: 'done', template_sha256: t.templateSha, labels_in_sha256: t.labelsInSha };
   assert.deepStrictEqual([Q.stale(t, r), Q.stale(t, { status: 'done' })], [false, false], 'records without hashes stay done');
   assert.ok(Q.stale(t, { ...r, template_sha256: 'old' }) && Q.stale(t, { ...r, status: 'in progress', labels_in_sha256: 'old' }));

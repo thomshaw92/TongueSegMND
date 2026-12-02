@@ -26,6 +26,7 @@ export const TSV_COLUMNS = ['pass', 'item', 'sub', 'ses', 'status', 'decision', 
 
 export const LIKELY_EXCLUDE = { atlas_failed: 'atlas step failed' };
 export const likelyExclude = (flags) => (flags || []).map(f => LIKELY_EXCLUDE[f]).find(Boolean) || null;
+export const positionDiffers = (flags, tp) => (flags || []).includes(`position_tp${String(tp).padStart(2, '0')}`);
 
 const entities = (name) => name.replace(/\.nii(\.gz)?$/, '').split('_');
 
@@ -50,38 +51,42 @@ export async function discover(list, readJson, sha256, readText = async () => nu
   const items = [];
   for (const kind of ['longitudinal', 'cross-sectional']) {
     for (const run of (await list([...LATS_DIR, kind])).filter(e => e.kind === 'directory' && e.name.startsWith('sub-')).map(e => e.name).sort()) {
-      const base = [...LATS_DIR, kind, run];
-      const sst = (await list([...base, 'sst'])).map(e => e.name);
+      const base = [...LATS_DIR, kind, run], det = [...base, 'details'];
+      const top = (await list(base)).map(e => e.name);
+      const sst = (await list([...det, 'sst'])).map(e => e.name);
       const seg = ['sst_seg_refined.nii.gz', 'sst_seg.nii.gz'].find(n => sst.includes(n));
-      if (!sst.includes('T_template0.nii.gz') || !seg) continue;
+      const image = top.find(n => n.endsWith('_template.nii.gz'));
+      if (!image || !seg) continue;
       const [sub, ses] = run.split('_');
       const qaFolder = [...QA_DIR, sub, ...(ses ? [ses] : []), 'anat'];
-      const pre = (await list([...base, 'pre_qa'])).map(e => e.name);
+      const pre = (await list([...det, 'pre_qa'])).map(e => e.name);
       const labels = templateLabelsName(sub, ses);
-      const flags = (await list([...base, 'qc'])).some(e => e.name === 'flags.json') ? [...base, 'qc', 'flags.json'] : null;
-      const prob = sst.includes('sst_seg_tongue_prob.nii.gz') ? [...base, 'sst', 'sst_seg_tongue_prob.nii.gz'] : null;
-      const template = { pass: 'template', id: run, sub, ses: ses || null, image: [...base, 'sst', 'T_template0.nii.gz'], flags, prob,
-        fixImage: sst.includes('T_template0_tongueN4.nii.gz') ? [...base, 'sst', 'T_template0_tongueN4.nii.gz'] : null,
-        labelsIn: [...base, 'sst', seg],
-        midline: pre.includes('midline.json') ? [...base, 'pre_qa', 'midline.json'] : sst.includes('midline.json') ? [...base, 'sst', 'midline.json'] : null,
+      const flagsName = top.find(n => n.endsWith('_flags.json'));
+      const flags = flagsName ? [...base, flagsName] : null;
+      const prob = sst.includes('sst_seg_tongue_prob.nii.gz') ? [...det, 'sst', 'sst_seg_tongue_prob.nii.gz'] : null;
+      const template = { pass: 'template', id: run, sub, ses: ses || null, image: [...base, image], flags, prob,
+        fixImage: sst.includes('T_template0_tongueN4.nii.gz') ? [...det, 'sst', 'T_template0_tongueN4.nii.gz'] : null,
+        labelsIn: [...det, 'sst', seg],
+        midline: pre.includes('midline.json') ? [...det, 'pre_qa', 'midline.json'] : sst.includes('midline.json') ? [...det, 'sst', 'midline.json'] : null,
         qaFolder, labels, sidecar: sidecarName(labels), sessions: [] };
       template.templateSha = await sha256(template.image); template.labelsInSha = await sha256(template.labelsIn);
       items.push(template);
-      const runInfo = await readJson([...base, 'lats_run.json']);
+      const runInfo = await readJson([...det, 'lats_run.json']);
       const given = ((await readText([...base, 'inputs.txt'])) || '').split(/\r?\n/);
       // Sessions open only while qa_applied.json matches the QA labels and record on disk.
-      const done = await readJson([...base, 'qa_applied.json']);
+      const done = await readJson([...det, 'qa_applied.json']);
       const applied = !!done && done.sha256 === await sha256([...qaFolder, labels])
         && done.sidecar_sha256 === await sha256([...qaFolder, sidecarName(labels)]);
       const appliedSha = applied ? `${done.sha256} ${done.sidecar_sha256}` : null;
       for (const tp of (runInfo && runInfo.timepoints) || []) {
         const imageName = String(given[tp.index] || tp.image).split('/').pop();
         const tses = sesOf(imageName);
-        if (!tses) continue;
+        const labelsFile = tses && top.find(n => n.endsWith(`_${tses}_labels.nii.gz`));
+        if (!labelsFile) continue;
         const single = kind === 'cross-sectional';
         const sLabels = labelsName(imageName, single ? 'qasingle' : 'qa');
-        const labelsIn = [...base, 'labels', `tp${String(tp.index).padStart(2, '0')}.nii.gz`];
-        const session = { pass: 'session', id: `${sub}_${tses}${single ? '_single' : ''}`, sub, ses: tses, image: [sub, tses, 'anat', imageName],
+        const labelsIn = [...base, labelsFile];
+        const session = { pass: 'session', id: `${sub}_${tses}${single ? '_single' : ''}`, sub, ses: tses, tp: tp.index, image: [sub, tses, 'anat', imageName],
           labelsIn, midline: null, flags, qaFolder: [...QA_DIR, sub, tses, 'anat'], labels: sLabels, sidecar: sidecarName(sLabels),
           applied, appliedSha, labelsInSha: applied ? await sha256(labelsIn) : null };
         items.push(session);
