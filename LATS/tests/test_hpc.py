@@ -34,6 +34,7 @@ while [ $# -gt 0 ]; do
   if [ "$1" = --qa-labels ]; then qa=$2; fi
   shift
 done
+[ "$STUB_MODE" != refuse ] || exit 1
 if [ "$STUB_MODE" = ok ]; then
   mkdir -p "$out/details/stats" "$out/details/qc"; echo x > "$out/details/stats/volumes.csv"; echo {} > "$out/details/qc/flags.json"
   echo {} > "$out/$(basename "$out")_flags.json"
@@ -313,6 +314,10 @@ def test_task_checks_sessions(bids, env, tmp_path):
     (out / "details/pre_qa").mkdir()
     r = task(ok=False)
     assert r.returncode == 1 and "through QA" in r.stderr and "--overwrite" not in r.stderr
+    before = (out / "inputs.txt").read_text()
+    r = _run("lats_task.sh", "lists/longitudinal.tsv", sif, "-M", "T1w", "--overwrite", env=env, cwd=tmp_path,
+             extra_env={"SLURM_ARRAY_TASK_ID": "1", "STUB_MODE": "refuse"}, ok=False)
+    assert r.returncode == 1 and (out / "inputs.txt").read_text() == before, "a refused rerun keeps the finished run's sessions"
     r = _run("lats_make_lists.sh", "-b", bids, "-o", "lists", "--skip-done", env=env, cwd=tmp_path)
     assert "through QA" in r.stderr and "--overwrite" not in r.stderr
     (out / "details/pre_qa").rmdir()

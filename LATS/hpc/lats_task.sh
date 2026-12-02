@@ -91,7 +91,10 @@ export APPTAINERENV_OPENBLAS_NUM_THREADS=$cpus
 export APPTAINERENV_NIPYPE_NO_ET=1
 export APPTAINERENV_LATS_ATLAS_THREADS=$cpus
 
-printf '%s\n' "${given[@]}" >"$out/inputs.txt"
+if [ "$ow" = 1 ] || ! finished "$out"; then
+  [ ! -f "$out/inputs.txt" ] || cp "$out/inputs.txt" "$out/.inputs.txt.before"
+  printf '%s\n' "${given[@]}" >"$out/inputs.txt"
+fi
 cmd=(apptainer run --cleanenv --bind "$binds" "$sif" -o "$out" -c MultiProc -j "$cpus" "$@" "${qa_args[@]}" "${imgs[@]}")
 printf 'command:'
 printf ' %q' "${cmd[@]}"
@@ -100,6 +103,8 @@ echo
 rc=0
 "${cmd[@]}" || rc=$?
 echo "end: $(date '+%Y-%m-%d %H:%M:%S'), lats exit code $rc"
+if [ "$rc" -ne 0 ] && [ -f "$out/.inputs.txt.before" ] && finished "$out"; then mv "$out/.inputs.txt.before" "$out/inputs.txt"; fi
+rm -f "$out/.inputs.txt.before"
 applied=yes
 [ -z "$want" ] || qa_applied "$out" "$want" || applied=no
 if [ "$rc" -ne 0 ] || ! arranged "$out" || [ "$applied" = no ]; then
