@@ -24,6 +24,7 @@ const runs = {
     { index: 0, image: '/in/sub-01_ses-01_acq-mp2rage_T1w.nii.gz' }, { index: 1, image: '/in/sub-01_ses-2_T1w.nii.gz' }] },
   [`${C}/details/lats_run.json`]: { timepoints: [{ index: 0, image: '/x/sub-03_ses-01_T1w.nii.gz' }] },
   [`${C}/details/qa_applied.json`]: { sha256: 'L3', sidecar_sha256: 'S3' },
+  [`${L}/sub-01_flags.json`]: { flags: [], session_names: { tp00: 'ses-01', tp01: 'ses-2' } },
 };
 const QA3 = 'derivatives/lats-qa/sub-03/ses-01/anat/sub-03_ses-01_space-sst_desc-qa_dseg';
 const sha = async (p) => ({ [QA3 + '.nii.gz']: 'L3', [QA3 + '.json']: 'S3', [`${C}/sub-03_ses-01_labels.nii.gz`]: 'T3' })[p.join('/')] || null;
@@ -87,6 +88,14 @@ test('sessions take their BIDS names from inputs.txt when LATS recorded resolved
   assert.deepStrictEqual(sub01(await Q.discover(list, read, sha)).length, 0, 'without inputs.txt the raw names give no sessions');
   const short = await Q.discover(list, read, sha, async (p) => (p.at(-1) === 'inputs.txt' ? given.split('\n')[0] : null));
   assert.deepStrictEqual(sub01(short).map(i => i.ses), ['ses-01'], 'a line missing from inputs.txt falls back to the recorded name');
+});
+
+test('session labels follow the names LATS recorded, not a guess from the image', async () => {
+  const tree2 = { ...tree, [L]: [...tree[L].filter(n => !n.endsWith('_labels.nii.gz') || n.includes('template')), 'sub-01_tp00_labels.nii.gz', 'sub-01_tp01_labels.nii.gz'] };
+  const list2 = async (p) => (tree2[p.join('/')] || []).map(n => ({ name: n.replace(/\/$/, ''), kind: n.endsWith('/') ? 'directory' : 'file' }));
+  const read2 = async (p) => ({ ...runs, [`${L}/sub-01_flags.json`]: { session_names: { tp00: 'tp00', tp01: 'tp01' } } })[p.join('/')] || null;
+  const s01 = (await Q.discover(list2, read2, sha)).filter(i => i.pass === 'session' && i.sub === 'sub-01');
+  assert.deepStrictEqual(s01.map(i => i.labelsIn.at(-1)), ['sub-01_tp00_labels.nii.gz', 'sub-01_tp01_labels.nii.gz']);
 });
 
 test('records, tsv and resume', async () => {

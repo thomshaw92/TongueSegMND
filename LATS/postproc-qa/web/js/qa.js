@@ -72,6 +72,7 @@ export async function discover(list, readJson, sha256, readText = async () => nu
       template.templateSha = await sha256(template.image); template.labelsInSha = await sha256(template.labelsIn);
       items.push(template);
       const runInfo = await readJson([...det, 'lats_run.json']);
+      const sessionNames = ((flags && await readJson(flags)) || {}).session_names || {};
       const given = ((await readText([...base, 'inputs.txt'])) || '').split(/\r?\n/);
       // Sessions open only while qa_applied.json matches the QA labels and record on disk.
       const done = await readJson([...det, 'qa_applied.json']);
@@ -81,7 +82,8 @@ export async function discover(list, readJson, sha256, readText = async () => nu
       for (const tp of (runInfo && runInfo.timepoints) || []) {
         const imageName = String(given[tp.index] || tp.image).split('/').pop();
         const tses = sesOf(imageName);
-        const labelsFile = tses && top.find(n => n.endsWith(`_${tses}_labels.nii.gz`));
+        const named = sessionNames[`tp${String(tp.index).padStart(2, '0')}`] || tses;
+        const labelsFile = tses && top.find(n => n.endsWith(`_${named}_labels.nii.gz`));
         if (!labelsFile) continue;
         const single = kind === 'cross-sectional';
         const sLabels = labelsName(imageName, single ? 'qasingle' : 'qa');
