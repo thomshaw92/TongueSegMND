@@ -146,10 +146,12 @@ def _finished_run(tmp_path, n_tp=2):
     for rel in ["sst/T_template0.nii.gz", "sst/midline.json", "stats/volumes.csv", "qc/flags.json"] + [
             f"intermediate/reg/tp{i:02d}_{s}" for i in range(n_tp) for s in ("0GenericAffine.mat", "1Warp.nii.gz", "1InverseWarp.nii.gz")] + [
             f"intermediate/prep_crop/tp{i:02d}/native2template_0GenericAffine.mat" for i in range(n_tp)]:
-        (out / rel).parent.mkdir(parents=True, exist_ok=True)
-        (out / rel).write_bytes(b"x")
-    nib.save(nib.Nifti1Image(np.zeros((4, 4, 4), np.float32), np.eye(4)), out / "sst/T_template0.nii.gz")
-    (out / "lats_run.json").write_text(json.dumps({"timepoints": [{"image": str(tp.image)} for tp in cfg.timepoints]}))
+        (out / "details" / rel).parent.mkdir(parents=True, exist_ok=True)
+        (out / "details" / rel).write_bytes(b"x")
+    nib.save(nib.Nifti1Image(np.zeros((4, 4, 4), np.float32), np.eye(4)), out / "details/sst/T_template0.nii.gz")
+    (out / "details/qc/flags.json").write_text("{}")
+    (out / "details/stats/sessions.csv").write_text("timepoint\n0\n1\n")
+    (out / "details/lats_run.json").write_text(json.dumps({"timepoints": [{"image": str(tp.image)} for tp in cfg.timepoints]}))
     return cfg
 
 
@@ -170,16 +172,16 @@ def test_reapply_reuses_the_run_and_keeps_its_outputs(tmp_path):
     qa = _qa_labels(tmp_path, {"status": "done", "decision": "include", "midline": {"point_mm": [1, 2, 3], "normal": [1, 0, 0]}})
     cfg = dataclasses.replace(cfg, qa_labels=qa)
     out = cfg.output_prefix
-    (out / "intermediate/labels_mapped").mkdir(parents=True)
+    (out / "details/intermediate/labels_mapped").mkdir(parents=True)
     (out.parent / "out_nipype/lats/warp_labels").mkdir(parents=True)
     read = prepare_reapply(cfg)
-    assert (out / "pre_qa/stats/volumes.csv").is_file() and (out / "pre_qa/lats_run.json").is_file()
-    assert (out / "pre_qa/midline.json").is_file() and not (out / "sst/midline.json").exists()
-    assert (out / "pre_qa/labels_mapped").is_dir(), "the unfixed session warps are kept"
-    assert not (out / "stats").exists() and not (out / "qa_applied.json").exists()
-    assert not (out.parent / "out_nipype").exists(), "no cached nodes from an earlier run"
+    assert (out / "details/pre_qa/stats/volumes.csv").is_file() and (out / "details/pre_qa/lats_run.json").is_file()
+    assert (out / "details/pre_qa/midline.json").is_file() and not (out / "details/sst/midline.json").exists()
+    assert (out / "details/pre_qa/labels_mapped").is_dir(), "the unfixed session warps are kept"
+    assert not (out / "details/stats").exists() and not (out / "details/qa_applied.json").exists()
+    assert not (out / "details/nipype").exists(), "no cached nodes from an earlier run"
     write_applied(cfg, read)
-    applied = json.loads((out / "qa_applied.json").read_text())
+    applied = json.loads((out / "details/qa_applied.json").read_text())
     assert applied["midline_from"].endswith("_dseg.json") and len(applied["sidecar_sha256"]) == 64
     assert applied["sha256"] == read["sha256"]
     side = tmp_path / "sub-01_space-sst_desc-qa_dseg.json"
@@ -192,8 +194,10 @@ def test_reapply_reuses_the_run_and_keeps_its_outputs(tmp_path):
 
 
 def test_full_run_refuses_a_folder_that_has_been_through_qa(tmp_path, capsys):
+    from lats.arrange import arrange
     cfg = _finished_run(tmp_path)
-    (cfg.output_prefix / "qa_applied.json").write_text("{}")
+    (cfg.output_prefix / "details/qa_applied.json").write_text("{}")
+    arrange(cfg.output_prefix)
     for extra in ([], ["--overwrite"]):
         assert main(["-o", str(cfg.output_prefix), str(cfg.timepoints[0].image)] + extra) == 1
         assert "has been through QA" in capsys.readouterr().err
@@ -205,8 +209,10 @@ def _no_checks(monkeypatch):
 
 
 def test_full_run_refuses_a_finished_run_unless_overwrite(tmp_path, capsys, monkeypatch):
+    from lats.arrange import arrange
     cfg = _finished_run(tmp_path)
     out, argv = cfg.output_prefix, ["-o", str(cfg.output_prefix), "-R", "docker", str(cfg.timepoints[0].image)]
+    assert main(argv) == 0 and (out / "out_flags.json").is_file(), "a finished run that was not laid out yet is laid out"
     assert main(argv) == 1
     assert "already holds a finished LATS run" in capsys.readouterr().err
 
@@ -215,15 +221,18 @@ def test_full_run_refuses_a_finished_run_unless_overwrite(tmp_path, capsys, monk
         def run(self, **kw):
             raise RuntimeError("stops the test run after the clear-out")
     _no_checks(monkeypatch)
-    monkeypatch.setattr("lats.cli.build_workflow", lambda config: (out / "labels.txt").write_text("x") and Failing())
-    (out / "qc/flags.json").rename(out / "flags.json")
+    monkeypatch.setattr("lats.cli.build_workflow", lambda config: write_labels_file(out / "details/labels.txt") and Failing())
+    (out / "details/qc/flags.json").rename(out / "flags.json")
+    (out / "out_flags.json").rename(out / "flags.top")
     assert main(argv + ["--dry-run"]) == 0, "a run that stopped before its review flags is resumed, not refused"
-    (out / "flags.json").rename(out / "qc/flags.json")
+    (out / "flags.json").rename(out / "details/qc/flags.json")
+    (out / "flags.top").rename(out / "out_flags.json")
     (out / "notes.txt").write_text("not from LATS")
     (out.parent / "out_nipype").mkdir()
-    assert main(argv + ["--overwrite", "--dry-run"]) == 0 and (out / "stats/volumes.csv").is_file(), "a dry run deletes nothing"
+    assert main(argv + ["--overwrite", "--dry-run"]) == 0 and (out / "details/stats/volumes.csv").is_file(), "a dry run deletes nothing"
     assert main(argv + ["--overwrite"]) == 1
-    assert sorted(p.name for p in out.iterdir()) == ["labels.txt", "lats_run.json", "notes.txt"], "only LATS's old outputs are deleted"
+    assert sorted(p.name for p in out.iterdir()) == ["details", "notes.txt"], "only LATS's old outputs are deleted"
+    assert sorted(p.name for p in (out / "details").iterdir()) == ["labels.txt", "lats_run.json"]
     assert not (out.parent / "out_nipype").exists()
 
 
@@ -244,7 +253,7 @@ def test_reapply_rejects_labels_off_the_template_grid(tmp_path):
     nib.save(nib.Nifti1Image(np.ones((5, 4, 4), np.uint8), np.eye(4)), qa)
     with pytest.raises(ValueError, match="template grid"):
         prepare_reapply(dataclasses.replace(cfg, qa_labels=qa))
-    (cfg.output_prefix / "intermediate/reg/tp01_1Warp.nii.gz").unlink()
+    (cfg.output_prefix / "details/intermediate/reg/tp01_1Warp.nii.gz").unlink()
     with pytest.raises(FileNotFoundError, match="tp01_1Warp"):
         prepare_reapply(dataclasses.replace(cfg, qa_labels=qa))
 
@@ -266,30 +275,30 @@ def test_reapply_refuses_unfinished_records_and_other_sessions(tmp_path):
         tp.image.write_bytes(b"")
     with pytest.raises(ValueError, match="sessions differ"):
         prepare_reapply(dataclasses.replace(cfg, qa_labels=qa, timepoints=moved))
-    run = cfg.output_prefix / "lats_run.json"
+    run = cfg.output_prefix / "details/lats_run.json"
     run.write_text(json.dumps({**json.loads(run.read_text()), "reg_transform": "s", "autofix": True, "shape": True}))
     for k, v in (("reg_transform", "a"), ("autofix", False), ("shape", False)):
         with pytest.raises(ValueError, match=f"these differ: {k}"):
             prepare_reapply(dataclasses.replace(cfg, qa_labels=qa, **{k: v}))
-    assert (cfg.output_prefix / "stats/volumes.csv").is_file(), "nothing moved before the checks pass"
+    assert (cfg.output_prefix / "details/stats/volumes.csv").is_file(), "nothing moved before the checks pass"
 
 
 def test_reapply_after_a_crash_keeps_the_original_outputs(tmp_path):
     from lats.reapply import prepare_reapply
     cfg = _finished_run(tmp_path)
     out = cfg.output_prefix
-    (out / "pre_qa").mkdir()
-    (out / "qa_applied.json").write_text("{}")
-    (out / "sst/midline.json").unlink()
+    (out / "details/pre_qa").mkdir()
+    (out / "details/qa_applied.json").write_text("{}")
+    (out / "details/sst/midline.json").unlink()
     prepare_reapply(dataclasses.replace(cfg, qa_labels=_qa_labels(tmp_path, {"status": "done", "decision": "include"})))
-    assert (out / "pre_qa/stats/volumes.csv").read_bytes() == b"x"
-    assert not (out / "qa_applied.json").exists()
+    assert (out / "details/pre_qa/stats/volumes.csv").read_bytes() == b"x"
+    assert not (out / "details/qa_applied.json").exists()
     for rel in ("stats/volumes.csv", "sst/midline.json"):
-        (out / rel).parent.mkdir(exist_ok=True)
-        (out / rel).write_text("from a re-apply")
+        (out / "details" / rel).parent.mkdir(exist_ok=True)
+        (out / "details" / rel).write_text("from a re-apply")
     prepare_reapply(dataclasses.replace(cfg, qa_labels=_qa_labels(tmp_path, {"status": "done", "decision": "include"})))
-    assert not (out / "stats").exists() and (out / "pre_qa/stats/volumes.csv").read_bytes() == b"x"
-    assert not (out / "sst/midline.json").exists() and not (out / "pre_qa/midline.json").exists(), "a re-apply's output is never kept as original"
+    assert not (out / "details/stats").exists() and (out / "details/pre_qa/stats/volumes.csv").read_bytes() == b"x"
+    assert not (out / "details/sst/midline.json").exists() and not (out / "details/pre_qa/midline.json").exists(), "a re-apply's output is never kept as original"
 
 
 def test_no_autofix_asks_the_segmenter_for_no_probabilities(tmp_path):

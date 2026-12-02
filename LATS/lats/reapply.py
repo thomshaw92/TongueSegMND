@@ -15,7 +15,7 @@ from nipype.pipeline import engine as pe
 
 from .config import LatsConfig
 from .utils.paths import (intermediate_dir, jacobian_dir, labels_dir, lateral_labels_dir, manifest_path, nipype_base_dir,
-                          qc_dir, reg_dir, shape_dir, sst_dir, stats_dir)
+                          pre_qa_dir, qa_applied_path, qc_dir, reg_dir, shape_dir, sst_dir, stats_dir)
 
 DERIVED = (stats_dir, labels_dir, lateral_labels_dir, jacobian_dir, shape_dir, qc_dir,
            lambda out: sst_dir(out) / "midline.json", lambda out: sst_dir(out) / "sst_seg_lateralised.nii.gz",
@@ -81,7 +81,7 @@ def prepare_reapply(config: LatsConfig) -> dict:
         raise ValueError(f"{config.qa_labels.name} was drawn on a different template: {files['template']} changed since "
                          "the QA; open the QA app to check this template again")
     out = config.output_prefix
-    pre = out / "pre_qa"
+    pre = pre_qa_dir(out)
     run = pre / "lats_run.json" if (pre / "lats_run.json").is_file() else manifest_path(out)
     if not run.is_file():
         raise FileNotFoundError(f"--qa-labels needs the run's {run.name} in -o")
@@ -94,7 +94,7 @@ def prepare_reapply(config: LatsConfig) -> dict:
     now = [str(Path(tp.image).resolve()) for tp in config.timepoints]
     if before != now:
         raise ValueError(f"the sessions differ from the original run: {before} vs {now}")
-    (out / "qa_applied.json").unlink(missing_ok=True)
+    qa_applied_path(out).unlink(missing_ok=True)
     shutil.rmtree(nipype_base_dir(out), ignore_errors=True)
     bands = sorted({m.groups() for d in (stats_dir(out), pre / "stats") for p in d.glob("bands_*.csv")
                     if (m := BANDS.fullmatch(p.name))})
@@ -122,7 +122,7 @@ def write_applied(config: LatsConfig, read: dict) -> None:
     if failed:
         raise ValueError(f"{', '.join(failed)} could not be recomputed (error above), so the run is not marked as "
                          "re-applied; fix the cause, then run --qa-labels again")
-    (out / "qa_applied.json").write_text(json.dumps({
+    qa_applied_path(out).write_text(json.dumps({
         "qa_labels": str(config.qa_labels), **hashes, "midline_from": qa_midline(config) or None,
     }, indent=2) + "\n")
 

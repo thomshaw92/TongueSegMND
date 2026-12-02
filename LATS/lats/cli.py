@@ -12,7 +12,8 @@ from pathlib import Path
 
 from .config import MODALITIES, RUNTIMES, LatsConfig, Timepoint
 from .deps import check_dependencies
-from .utils.paths import manifest_path, nipype_base_dir, sst_work_dir
+from .utils.paths import (OLD_LAYOUT, details_dir, flags_path, manifest_path, nipype_base_dir, pre_qa_dir,
+                          qa_applied_path, sst_dir, sst_work_dir, work_zip)
 from .workflow import build_workflow
 
 LOG = logging.getLogger("lats")
@@ -217,6 +218,7 @@ def _write_manifest(config: LatsConfig) -> None:
             for tp in config.timepoints
         ],
     }
+    manifest_path(config.output_prefix).parent.mkdir(parents=True, exist_ok=True)
     manifest_path(config.output_prefix).write_text(
         json.dumps(payload, indent=2, default=str) + "\n")
 
@@ -251,12 +253,34 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     config = _config_from_args(args)
-    if not (args.check_deps or config.qa_labels) and any((config.output_prefix / n).exists() for n in ("qa_applied.json", "pre_qa")):
-        print(f"error: {config.output_prefix} has been through QA (qa_applied.json or pre_qa/); "
+    out = config.output_prefix
+    legacy = False
+    if not args.check_deps:
+        from .arrange import arrange, arranged, finished, old_layout
+        try:
+            if old_layout(out) and (out / "qc" / "flags.json").is_file() and not args.overwrite:
+                arrange(out)
+                if not config.qa_labels:
+                    print(f"Moved the finished run in {out}, from an older LATS, into the current layout")
+                    return 0
+            elif not (args.overwrite or config.qa_labels) and finished(out) and not arranged(out):
+                arrange(out, zip_work=not config.keep_tmp)
+                print(f"Arranged the finished run in {out}")
+                return 0
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        legacy = old_layout(out)
+        if legacy and any((out / n).exists() for n in ("qa_applied.json", "pre_qa")):
+            print(f"error: {out} holds a run from an older LATS that has been through QA; move it aside and start again",
+                  file=sys.stderr)
+            return 1
+    if not (args.check_deps or config.qa_labels) and (qa_applied_path(out).exists() or pre_qa_dir(out).exists()):
+        print(f"error: {out} has been through QA (details/qa_applied.json or details/pre_qa/); "
               "write a full run to a new -o", file=sys.stderr)
         return 1
-    if not (args.check_deps or config.qa_labels or args.overwrite) and (config.output_prefix / "qc" / "flags.json").is_file():
-        print(f"error: {config.output_prefix} already holds a finished LATS run; pass --overwrite to delete its "
+    if not (args.check_deps or config.qa_labels or args.overwrite) and flags_path(out).is_file():
+        print(f"error: {out} already holds a finished LATS run; pass --overwrite to delete its "
               "outputs and run again, or use a new -o", file=sys.stderr)
         return 1
 
@@ -280,9 +304,8 @@ def main(argv: list[str] | None = None) -> int:
     for w in warnings:
         print(f"warning: {w}", file=sys.stderr)
 
-    wf = build_workflow(config)
-
     if args.dry_run:
+        wf = build_workflow(config)
         print(f"LATS workflow: {len(wf.list_node_names())} nodes")
         for name in sorted(wf.list_node_names()):
             print(f"  {name}")
@@ -292,27 +315,30 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if config.qa_labels:
+        from .arrange import unpack
         from .reapply import prepare_reapply
         try:
+            unpack(out)
             qa_read = prepare_reapply(config)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
-    elif args.overwrite:
-        from .utils import paths as P
-        for f in (P.manifest_path, P.sst_dir, P.labels_dir, P.lateral_labels_dir, P.jacobian_dir, P.stats_dir,
-                  P.qc_dir, P.shape_dir, P.intermediate_dir, P.nipype_base_dir):
-            p = f(config.output_prefix)
+    elif args.overwrite or legacy:
+        from .arrange import clear
+        if legacy:
+            print(f"note: deleting the unfinished run from an older LATS in {out} and starting again", file=sys.stderr)
+        for p in [out / n for n in OLD_LAYOUT] + [details_dir(out), work_zip(out), out.parent / f"{out.name}_nipype"]:
             shutil.rmtree(p) if p.is_dir() else p.unlink(missing_ok=True)
+        if out.is_dir():
+            clear(out)
     if not config.qa_labels:
-        from .utils.paths import sst_dir
-        sd = sst_dir(config.output_prefix)
+        sd = sst_dir(out)
         if not config.prior_refine:
             for n in ("sst_seg_refined.nii.gz", "sst_seg_atlas_probs.nii.gz", "atlas_votes.nii.gz", "prior_refine.json"):
                 (sd / n).unlink(missing_ok=True)
         if not (config.prior_refine and config.autofix):
             shutil.rmtree(sd / "network", ignore_errors=True)
-    config.output_prefix.mkdir(parents=True, exist_ok=True)
+    wf = build_workflow(config)
     _write_manifest(config)
 
     plugin_args = {"n_procs": config.n_procs} if config.plugin == "MultiProc" else None
@@ -336,11 +362,16 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
     if not config.keep_tmp:
-        shutil.rmtree(nipype_base_dir(config.output_prefix), ignore_errors=True)
-        # AMTC2 scratch only; the SST is already in sst/ and reg/ is kept.
-        shutil.rmtree(sst_work_dir(config.output_prefix), ignore_errors=True)
+        shutil.rmtree(nipype_base_dir(out), ignore_errors=True)
+        shutil.rmtree(sst_work_dir(out), ignore_errors=True)
+    from .arrange import names
+    try:
+        arrange(out, zip_work=not config.keep_tmp)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"error: the run finished, but arranging its files failed: {exc}", file=sys.stderr)
+        return 1
 
-    print(f"Done. Outputs in {config.output_prefix}")
-    print(f"  volumes:      {config.output_prefix / 'stats' / 'volumes.csv'}")
-    print(f"  longitudinal: {config.output_prefix / 'stats' / 'longitudinal.csv'}")
+    prefix = names(out)[2]
+    print(f"Done. Outputs in {out}")
+    print(f"  volumes: {out / f'{prefix}_volumes.csv'}")
     return 0

@@ -105,7 +105,7 @@ def test_node_works_in_any_voxel_order(tmp_path, monkeypatch):
 
 def test_flags(tmp_path):
     cfg = LatsConfig(output_prefix=tmp_path / "out", timepoints=[Timepoint(index=0, image=tmp_path / "a.nii.gz")], prior_refine=True)
-    sst, stats = cfg.output_prefix / "sst", cfg.output_prefix / "stats"
+    sst, stats = cfg.output_prefix / "details" / "sst", cfg.output_prefix / "details" / "stats"
     sst.mkdir(parents=True)
     stats.mkdir()
     (sst / "prior_refine.json").write_text(json.dumps({"atlases_kept": 23}))
@@ -122,17 +122,17 @@ def test_flags(tmp_path):
     assert r["flags"] == ["il_sides", "seg_jac_tp00", "tongue_change_tp01"]
     assert (r["values"]["atlas_removed_cm3"], r["values"]["atlas_added_cm3"], r["values"]["atlases_kept"]) == (0.38, 0.06, 23)
     assert r["values"]["cap_coverage_pct"] == 100.0 and r["values"]["crop_edge_voxels"] == 0
-    assert json.loads((cfg.output_prefix / "qc/flags.json").read_text())["flags"] == r["flags"]
+    assert json.loads((cfg.output_prefix / "details/qc/flags.json").read_text())["flags"] == r["flags"]
     qa = LatsConfig(output_prefix=cfg.output_prefix, timepoints=cfg.timepoints, prior_refine=True, qa_labels=sst / "sst_seg_autofix.nii.gz")
-    (cfg.output_prefix / "pre_qa").mkdir()
+    (cfg.output_prefix / "details/pre_qa").mkdir()
     for used in (False, True):
-        (cfg.output_prefix / "pre_qa/lats_run.json").write_text(json.dumps({"prior_refine": used}))
+        (cfg.output_prefix / "details/pre_qa/lats_run.json").write_text(json.dumps({"prior_refine": used}))
         assert ("atlas_removed_cm3" in write_flags(qa)["values"]) is used, "a re-apply follows the original run's --prior-refine"
 
 
 def test_asymmetric_flag(tmp_path):
     cfg = LatsConfig(output_prefix=tmp_path / "out", timepoints=[Timepoint(index=0, image=tmp_path / "a.nii.gz")])
-    sst = cfg.output_prefix / "sst"
+    sst = cfg.output_prefix / "details" / "sst"
     sst.mkdir(parents=True)
     (sst / "midline.json").write_text(json.dumps({"point_mm": [15.5, 0, 0], "normal": [1, 0, 0]}))
     lab = np.pad(tongue(), 4)
@@ -273,7 +273,7 @@ def test_autofix_equals_the_qa_app_reference():
 
 def test_empty_muscle_is_flagged(tmp_path):
     cfg = LatsConfig(output_prefix=tmp_path / "out", timepoints=[Timepoint(index=0, image=tmp_path / "a.nii.gz")])
-    sst = cfg.output_prefix / "sst"
+    sst = cfg.output_prefix / "details" / "sst"
     sst.mkdir(parents=True)
     lab = np.pad(tongue(), 4)
     lab[lab == 4] = 1
@@ -283,9 +283,9 @@ def test_empty_muscle_is_flagged(tmp_path):
 
 def test_flags_read_the_labels_this_run_made(tmp_path):
     out = tmp_path / "out"
-    (out / "sst").mkdir(parents=True)
+    (out / "details" / "sst").mkdir(parents=True)
     for n in ("sst_seg", "sst_seg_autofix"):
-        (out / "sst" / f"{n}.nii.gz").write_bytes(b"x")
+        (out / "details" / "sst" / f"{n}.nii.gz").write_bytes(b"x")
     cfg = LatsConfig(output_prefix=out, timepoints=[Timepoint(index=0, image=tmp_path / "a.nii.gz")])
     import dataclasses
     assert template_labels(cfg).name == "sst_seg_autofix.nii.gz"

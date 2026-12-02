@@ -24,7 +24,7 @@ def test_labels_without_a_record_are_refused(tmp_path):
 
 def test_template_hash_from_the_qa_app_is_checked(tmp_path, capsys):
     cfg = _finished_run(tmp_path)
-    sha = hashlib.sha256((cfg.output_prefix / "sst/T_template0.nii.gz").read_bytes()).hexdigest()
+    sha = hashlib.sha256((cfg.output_prefix / "details/sst/T_template0.nii.gz").read_bytes()).hexdigest()
     with pytest.raises(ValueError, match="different template"):
         prepare_reapply(dataclasses.replace(cfg, qa_labels=_qa_labels(tmp_path, {**INCLUDE, "template_sha256": "0" * 64})))
     prepare_reapply(dataclasses.replace(cfg, qa_labels=_qa_labels(tmp_path, {**INCLUDE, "template_sha256": sha})))
@@ -35,28 +35,27 @@ def test_template_hash_from_the_qa_app_is_checked(tmp_path, capsys):
 
 def _reapplied(out, bands_run):
     """What a finished re-apply leaves for lats.bands: the new labels, Jacobians, stats and manifest."""
-    for rel in ("sst/sst_seg_lateralised.nii.gz", "lats_run.json"):
-        shutil.copy(bands_run / rel, out / rel)
-    shutil.copytree(bands_run / "jacobian", out / "jacobian")
-    (out / "stats").mkdir()
-    (out / "stats/volumes.csv").write_text("x")
+    for rel in ("sst/sst_seg_lateralised.nii.gz", "lats_run.json", "jacobian"):
+        (shutil.copytree if rel == "jacobian" else shutil.copy)(bands_run / "details" / rel, out / "details" / rel)
+    (out / "details/stats").mkdir()
+    (out / "details/stats/volumes.csv").write_text("x")
 
 
 def test_band_profiles_are_recomputed_after_a_reapply(tmp_path):
     cfg = _finished_run(tmp_path)
     cfg = dataclasses.replace(cfg, qa_labels=_qa_labels(tmp_path, INCLUDE))
     out, src = cfg.output_prefix, _fake_run(tmp_path, name="bands_src")
-    (out / "stats/bands_ap10.csv").write_text("from before the QA")
-    rows = lambda name: (out / "stats" / name).read_text().count("\n")
+    (out / "details/stats/bands_ap10.csv").write_text("from before the QA")
+    rows = lambda name: (out / "details/stats" / name).read_text().count("\n")
     read = prepare_reapply(cfg)
     _reapplied(out, src)
     write_applied(cfg, read)
-    assert rows("bands_ap10.csv") > 1 and (out / "pre_qa/stats/bands_ap10.csv").read_text() == "from before the QA"
-    (out / "stats/bands_si4.csv").write_text("made after the first re-apply")
+    assert rows("bands_ap10.csv") > 1 and (out / "details/pre_qa/stats/bands_ap10.csv").read_text() == "from before the QA"
+    (out / "details/stats/bands_si4.csv").write_text("made after the first re-apply")
     read = prepare_reapply(cfg)
     _reapplied(out, src)
     write_applied(cfg, read)
-    assert sorted(p.name for p in (out / "stats").glob("bands_*")) == ["bands_ap10.csv", "bands_si4.csv"]
+    assert sorted(p.name for p in (out / "details/stats").glob("bands_*")) == ["bands_ap10.csv", "bands_si4.csv"]
     assert rows("bands_si4.csv") > 1
 
 
@@ -64,13 +63,13 @@ def test_a_failed_band_profile_leaves_the_run_unmarked(tmp_path):
     cfg = _finished_run(tmp_path)
     cfg = dataclasses.replace(cfg, qa_labels=_qa_labels(tmp_path, INCLUDE))
     out = cfg.output_prefix
-    (out / "stats/bands_ap10.csv").write_text("from before the QA")
+    (out / "details/stats/bands_ap10.csv").write_text("from before the QA")
     read = prepare_reapply(cfg)
-    (out / "stats").mkdir()
-    (out / "stats/volumes.csv").write_text("x")
+    (out / "details/stats").mkdir()
+    (out / "details/stats/volumes.csv").write_text("x")
     with pytest.raises(ValueError, match="not marked as re-applied"):
         write_applied(cfg, read)
-    assert not (out / "qa_applied.json").exists(), "the HPC task would skip this run as done"
+    assert not (out / "details/qa_applied.json").exists(), "the HPC task would skip this run as done"
 
 
 def test_linear_registrations_have_no_warps(tmp_path):

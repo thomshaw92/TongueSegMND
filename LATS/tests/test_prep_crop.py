@@ -68,12 +68,13 @@ def test_tongue_outside_the_scan_is_flagged(tmp_path):
     """Tongue at SST z 0 to 9 mm; SST to crop is 1.2x, template to native +4 mm in z, so native z = 1.2 z + 4."""
     lab = np.zeros((4, 4, 10), np.int16)
     lab[1:3, 1:3, :] = 1
-    (tmp_path / "sst").mkdir()
-    nib.save(nib.Nifti1Image(lab, np.eye(4)), str(tmp_path / "sst" / "sst_seg_autofix.nii.gz"))
-    (tmp_path / "intermediate" / "reg").mkdir(parents=True)
-    _mat(tmp_path / "intermediate" / "reg" / "tp00_0GenericAffine.mat", 1.2 * np.eye(3), [0, 0, 0])
-    (tmp_path / "intermediate" / "prep_crop" / "tp00").mkdir(parents=True)
-    _mat(tmp_path / "intermediate" / "prep_crop" / "tp00" / "native2template_0GenericAffine.mat", np.eye(3), [0, 0, 4])
+    det = tmp_path / "details"
+    (det / "sst").mkdir(parents=True)
+    nib.save(nib.Nifti1Image(lab, np.eye(4)), str(det / "sst" / "sst_seg_autofix.nii.gz"))
+    (det / "intermediate" / "reg").mkdir(parents=True)
+    _mat(det / "intermediate" / "reg" / "tp00_0GenericAffine.mat", 1.2 * np.eye(3), [0, 0, 0])
+    (det / "intermediate" / "prep_crop" / "tp00").mkdir(parents=True)
+    _mat(det / "intermediate" / "prep_crop" / "tp00" / "native2template_0GenericAffine.mat", np.eye(3), [0, 0, 4])
     for n_slices, fraction in ((30, 1.0), (12, 0.7)):
         image = tmp_path / f"native{n_slices}.nii.gz"
         nib.save(nib.Nifti1Image(np.zeros((8, 8, n_slices), np.float32), np.eye(4)), str(image))

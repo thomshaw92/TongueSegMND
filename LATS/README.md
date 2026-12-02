@@ -15,15 +15,15 @@ under the dataset's own IDs. They remain CC0; the code licence does not cover th
 3. `enhance_crop`: tongue-local N4 and isotropic resampling of each crop (denoising with `--crop-denoise`).
 4. `sst`: build the SST from the crops; a single session uses its own crop.
 5. `segment_sst`: segment the SST with the tongue model. With `--prior-refine` (T1w only), the atlas step follows:
-   `autofix_network` fixes the network's labels as below (`sst/network/`), each atlas is registered to the SST from an
+   `autofix_network` fixes the network's labels as below (`details/sst/network/`), each atlas is registered to the SST from an
    identity start, one thread per atlas and as many at once as the run has CPUs, and an atlas whose tongue overlaps
    the fixed network tongue at Dice below 0.5 is registered again from the network tongue's centre, and left out if
    it still misses. Each voxel then takes the class (background or a muscle) that maximises the network's probability
    to the power 1/1.5 times the kept atlases' votes (plus 0.01 each), so the atlases can add and remove tongue
-   (`sst/sst_seg_refined.nii.gz`, per-atlas results in `sst/prior_refine.json`). If fewer than half the atlases are
+   (`details/sst/sst_seg_refined.nii.gz`, per-atlas results in `details/sst/prior_refine.json`). If fewer than half the atlases are
    kept, the network's own labels go on to `autofix` instead and the run is flagged `atlas_failed`, which the QA app
    shows as a likely exclusion. A run with a retried or left-out atlas is flagged (`atlas_retried`, `atlas_dropped`),
-   and `qc/flags.json` records how much tongue the atlas step removed and added against the network with the fixes.
+   and `<run>_flags.json` records how much tongue the atlas step removed and added against the network with the fixes.
    `autofix` then corrects the SST labels:
    - bias-corrects the SST within the tongue (N4);
    - clips superior longitudinal below vertical, and keeps superior longitudinal as a continuous cap over the dorsum;
@@ -64,17 +64,47 @@ Give one image per session, in acquisition order. Main flags: `--container`, `--
 
 ## Outputs
 
-- `lats_run.json` (run configuration) and `labels.txt` (label ids and names).
-- `sst/` (template, its tongue bias-corrected copy, its segmentation and the fixed `sst_seg_autofix.nii.gz`; with
-  `--prior-refine` also the network with the fixes in `network/`, the atlas step's labels `sst_seg_refined.nii.gz`,
-  probabilities `sst_seg_atlas_probs.nii.gz`, votes `atlas_votes.nii.gz` and per-atlas results `prior_refine.json`), `labels/`
-  and `labels_lateral/` (labels in each session's native space; the unfixed warps are in `intermediate/`). Left and right are split at the template's mirror-symmetry plane, recorded in `sst/midline.json`.
-- After QA, `lats -o <run> --qa-labels <corrected template labels> <images>` re-applies the corrections to every session, reusing the run's template and registrations; the original run's outputs move to `pre_qa/`, and a later re-apply replaces the previous re-apply's outputs. A full run refuses a folder that has been through QA; give it a new `-o`. A full run also refuses a folder that holds a finished run unless given `--overwrite`, which first deletes that run's outputs.
-- `jacobian/` (Jacobian and log-Jacobian images), `shape/` (descriptors and SST meshes) and `stats/` (`volumes.csv`, `longitudinal.csv`, `shape.csv`, `asymmetry.csv`).
-  `sst_volume_mm3` is the template's label volume in template space; `seg_volume_mm3` and `jac_volume_mm3` are in each
-  session's native space. `jac_pct_change` is change from the first session; `logjac_pct_vs_template` is size against
-  the template, not change.
-- `qc/` (montages, QC images and labels, and `flags.json` with provisional checks of the run) and `intermediate/` (working files, including the SST-to-session registrations).
+The top level of the output folder holds the files most people need, named by the BIDS subject and session labels of
+the inputs (`sub-X`, `ses-Y`; taken from `inputs.txt` in the folder when present, otherwise from the image names; the
+session's position, `tp00`, when the names hold no session label). `<run>` is `sub-X`, or `sub-X_ses-Y` for a single
+session.
+
+- `<run>_volumes.csv`: per session and label, `sst_volume_mm3` (the template's label volume, in template space),
+  `seg_volume_mm3` and `jac_volume_mm3` (in each session's native space).
+- `<run>_change.csv` (two or more sessions): `jac_pct_change` is change from the first session;
+  `logjac_pct_vs_template` is size against the template, not change.
+- `<run>_sessions.csv`: per session, the head-level registration against the mean of the person's sessions
+  (`head_scale`, `head_rotation_deg`, `head_shift_mm`), the template-to-session affine (`tongue_scale`,
+  `tongue_rotation_deg`, `tongue_shift_mm`) and warp inside the template tongue (`warp_mean_mm`, `warp_p95_mm`,
+  `warp_volume_ratio`), the template being the mean of the sessions, and image quality around the session's labels
+  (`cnr`: tongue against a 3 mm band around it, in units of the tongue's robust SD; `edge_sharpness`: steepest intensity
+  change at the tongue boundary per unit of that contrast, 1/mm; `cv_<muscle>`: robust coefficient of variation inside
+  each muscle; `tongue_in_scan`). `tongue_scale` and `warp_*` are part of the measured volume change.
+- `<run>_flags.json`: provisional checks of the run.
+- `<run>_template.nii.gz` and `<run>_template_labels.nii.gz`: the template and its final labels.
+- `sub-X_ses-Y_labels.nii.gz`: the labels in each session's native space.
+- `qc/sub-X_ses-Y.png`: a QC montage per session.
+- `work.zip`: the working files of `details/intermediate/` (including the template-to-session registrations), zipped
+  after a successful run; a re-apply unzips it.
+
+`details/` holds everything else: `lats_run.json` (run configuration), `labels.txt` (label ids and names), `sst/` (the
+template, its tongue bias-corrected copy, its segmentation and the fixed `sst_seg_autofix.nii.gz`; with
+`--prior-refine` also the network with the fixes in `network/`, the atlas step's labels `sst_seg_refined.nii.gz`,
+probabilities `sst_seg_atlas_probs.nii.gz`, votes `atlas_votes.nii.gz` and per-atlas results `prior_refine.json`;
+left and right are split at the template's mirror-symmetry plane, recorded in `midline.json`), `labels/` and
+`labels_lateral/` (labels in each session's native space, by session position), `jacobian/`, `shape/` (descriptors and
+template meshes), `stats/` (`volumes.csv`, `longitudinal.csv`, `shape.csv`, `asymmetry.csv`), `qc/` (montages, QC
+images and labels, `flags.json`) and `intermediate/enhance_crop/` (each session's cropped tongue).
+
+After QA, `lats -o <run> --qa-labels <corrected template labels> <images>` re-applies the corrections to every session,
+reusing the run's template and registrations; the original run's outputs move to `details/pre_qa/`, and a later
+re-apply replaces the previous re-apply's outputs. A full run refuses a folder that has been through QA; give it a new
+`-o`. A full run also refuses a folder that holds a finished run unless given `--overwrite`, which first deletes that
+run's outputs.
+
+`python -m lats.arrange <run>...` lays out finished runs again, and moves a finished run from an older LATS, which kept
+everything at the top level, into this layout, measuring the session metrics if the run has none (the sessions' images
+must be readable at the paths in `details/lats_run.json` for the image quality columns).
 
 ## Tests
 

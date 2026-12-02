@@ -104,12 +104,12 @@ def test_retried_and_dropped_atlases_are_flagged(tmp_path):
     from lats.config import LatsConfig, Timepoint
     from lats.flags import write_flags
     cfg = LatsConfig(output_prefix=tmp_path / "out", prior_refine=True, timepoints=[Timepoint(index=0, image=tmp_path / "a.nii.gz")])
-    (cfg.output_prefix / "sst").mkdir(parents=True)
-    (cfg.output_prefix / "sst" / "prior_refine.json").write_text(json.dumps(
+    (cfg.output_prefix / "details" / "sst").mkdir(parents=True)
+    (cfg.output_prefix / "details" / "sst" / "prior_refine.json").write_text(json.dumps(
         {"atlas_failed": True, "atlases_kept": 11,
          "atlases_retried": ["a", "b"], "atlases_dropped": ["b"]}))
     assert {"atlas_failed", "atlas_retried", "atlas_dropped"} <= set(write_flags(cfg)["flags"])
-    (cfg.output_prefix / "sst" / "prior_refine.json").write_text(json.dumps(
+    (cfg.output_prefix / "details" / "sst" / "prior_refine.json").write_text(json.dumps(
         {"atlases_kept": 23, "atlases_retried": [], "atlases_dropped": []}))
     assert not {"atlas_failed", "atlas_retried", "atlas_dropped"} & set(write_flags(cfg)["flags"])
 

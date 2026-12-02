@@ -1,4 +1,4 @@
-"""Review flags for a finished run, written to qc/flags.json."""
+"""Review flags for a finished run, written to details/qc/flags.json."""
 from __future__ import annotations
 
 import csv
@@ -11,7 +11,7 @@ import numpy as np
 from .config import LatsConfig
 from .nodes.autofix import GENIO, INFLONG, SUPLONG
 from .utils.geometry import ants_affine_ras
-from .utils.paths import intermediate_dir, qc_dir, reg_dir, sst_dir, stats_dir
+from .utils.paths import flags_path, intermediate_dir, pre_qa_dir, qc_dir, reg_dir, sst_dir, stats_dir
 
 LIMITS = {"cap_coverage_pct": 90.0, "il_side_ratio": 0.5, "gg_offset_mm": 3.0,
           "unpaired_pct": 3.0, "tongue_change_pct": 10.0, "seg_jac_pct_diff": 5.0,
@@ -72,7 +72,7 @@ def _rows(path: Path):
 def write_flags(config: LatsConfig) -> dict:
     out = config.output_prefix
     values, flags, sessions = {}, [], []
-    prior, run = sst_dir(out) / "prior_refine.json", out / "pre_qa" / "lats_run.json"
+    prior, run = sst_dir(out) / "prior_refine.json", pre_qa_dir(out) / "lats_run.json"
     refined = json.loads(run.read_text())["prior_refine"] if config.qa_labels and run.is_file() else config.prior_refine
     if refined and prior.is_file():
         p = json.loads(prior.read_text())
@@ -127,5 +127,5 @@ def write_flags(config: LatsConfig) -> dict:
             flags.append(f"seg_jac_tp{tp:02d}")
     result = {"flags": flags, "values": values, "sessions": sessions, "limits": LIMITS}
     qc_dir(out).mkdir(parents=True, exist_ok=True)
-    (qc_dir(out) / "flags.json").write_text(json.dumps(result, indent=2) + "\n")
+    flags_path(out).write_text(json.dumps(result, indent=2) + "\n")
     return result
