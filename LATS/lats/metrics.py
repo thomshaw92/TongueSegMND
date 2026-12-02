@@ -20,7 +20,9 @@ from .utils.paths import (flags_path, intermediate_dir, jacobian_dir, labels_dir
                           sst_dir, stats_dir, work_zip)
 
 FIELDS = (["timepoint", "head_scale", "head_rotation_deg", "head_shift_mm", "tongue_scale", "tongue_rotation_deg",
-           "tongue_shift_mm", "warp_mean_mm", "warp_p95_mm", "warp_volume_ratio", "cnr", "edge_sharpness"]
+           "tongue_tilt_up_deg", "tongue_tilt_right_deg", "tongue_turn_left_deg", "tongue_shift_mm",
+           "tongue_shift_right_mm", "tongue_shift_front_mm", "tongue_shift_up_mm", "warp_mean_mm", "warp_p95_mm",
+           "warp_volume_ratio", "cnr", "edge_sharpness"]
           + [f"cv_{n.replace(' ', '_')}" for n in TONGUE_LABELS.values()] + ["tongue_in_scan"])
 
 
@@ -112,8 +114,13 @@ def session_metrics(out: Path) -> list[dict]:
         affine = reg_dir(out) / f"{tag}_0GenericAffine.mat"
         if affine.is_file():
             a = ants_affine_ras(str(affine))
-            r |= {"tongue_scale": abs(np.linalg.det(a[:3, :3])), "tongue_rotation_deg": _angle(_rotation(a)),
-                  "tongue_shift_mm": float(np.linalg.norm((a @ centre)[:3] - centre[:3]))}
+            rot, shift = _rotation(a), (a @ centre)[:3] - centre[:3]
+            r |= {"tongue_scale": abs(np.linalg.det(a[:3, :3])), "tongue_rotation_deg": _angle(rot),
+                  "tongue_tilt_up_deg": float(np.degrees(np.arctan2(rot[2, 1], rot[2, 2]))),
+                  "tongue_tilt_right_deg": float(np.degrees(-np.arcsin(np.clip(rot[2, 0], -1, 1)))),
+                  "tongue_turn_left_deg": float(np.degrees(np.arctan2(rot[1, 0], rot[0, 0]))),
+                  "tongue_shift_mm": float(np.linalg.norm(shift)), "tongue_shift_right_mm": float(shift[0]),
+                  "tongue_shift_front_mm": float(shift[1]), "tongue_shift_up_mm": float(shift[2])}
             warp = reg_dir(out) / f"{tag}_1Warp.nii.gz"
             if warp.is_file():
                 field = np.asanyarray(nib.load(str(warp)).dataobj)

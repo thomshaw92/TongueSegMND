@@ -77,6 +77,8 @@ def test_registrations_are_measured_against_the_mean(tmp_path):
     assert (a["head_rotation_deg"], b["tongue_rotation_deg"]) == pytest.approx((0, 10), abs=1e-6)
     assert (a["tongue_scale"], b["tongue_scale"]) == pytest.approx((1, 1.02 ** 3))
     assert b["tongue_shift_mm"] == pytest.approx(np.linalg.norm(1.02 * rot_z(10) @ centre - centre))
+    assert [b[f"tongue_shift_{k}_mm"] for k in ("right", "front", "up")] == pytest.approx(1.02 * rot_z(10) @ centre - centre)
+    assert (b["tongue_turn_left_deg"], b["tongue_tilt_up_deg"], b["tongue_tilt_right_deg"]) == pytest.approx((10, 0, 0), abs=1e-6)
     assert (a["warp_mean_mm"], b["warp_mean_mm"], b["warp_p95_mm"]) == pytest.approx((0, 3, 3))
     assert b["warp_volume_ratio"] == pytest.approx(1.1, rel=1e-5) and b["tongue_in_scan"] == 0.98
     assert "cnr" not in a, "no image quality without the session's image"
@@ -112,3 +114,16 @@ def test_sessions_far_from_the_mean_are_flagged(tmp_path):
     assert json.loads((out / "details/qc/flags.json").read_text())["flags"] == flags["flags"]
     arrange(out)
     assert json.loads((out / "sub-01_flags.json").read_text())["flags"] == flags["flags"], "not added twice"
+
+
+def test_tilts_follow_the_anatomical_axes(tmp_path):
+    out = _run(tmp_path)
+    t = np.radians(4)
+    up = np.array([[1, 0, 0], [0, np.cos(t), -np.sin(t)], [0, np.sin(t), np.cos(t)]])
+    right = np.array([[np.cos(t), 0, np.sin(t)], [0, 1, 0], [-np.sin(t), 0, np.cos(t)]])
+    lps = np.diag([-1, -1, 1])
+    for rot, key in ((up, "tongue_tilt_up_deg"), (right, "tongue_tilt_right_deg")):
+        _mat(out / "details/intermediate/reg/tp01_0GenericAffine.mat", lps @ rot @ lps, [0, 0, 0])
+        b = session_metrics(out)[1]
+        assert b[key] == pytest.approx(4, abs=1e-6) and b["tongue_rotation_deg"] == pytest.approx(4, abs=1e-6)
+        assert (up @ [0, 1, 0])[2] > 0 and (right @ [0, 0, 1])[0] > 0, "front goes up; top goes right"

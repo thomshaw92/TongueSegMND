@@ -74,8 +74,10 @@ session.
 - `<run>_change.csv` (two or more sessions): `jac_pct_change` is change from the first session;
   `logjac_pct_vs_template` is size against the template, not change.
 - `<run>_sessions.csv`: per session, the head-level registration against the mean of the person's sessions
-  (`head_scale`, `head_rotation_deg`, `head_shift_mm`), the template-to-session affine (`tongue_scale`,
-  `tongue_rotation_deg`, `tongue_shift_mm`) and warp inside the template tongue (`warp_mean_mm`, `warp_p95_mm`,
+  (`head_scale`, `head_rotation_deg`, `head_shift_mm`), the template-to-session affine (`tongue_scale`;
+  `tongue_rotation_deg` and its parts `tongue_tilt_up_deg`, front of the tongue up, `tongue_tilt_right_deg`, top to the
+  right, `tongue_turn_left_deg`, front to the left; `tongue_shift_mm` and its parts `tongue_shift_right_mm`,
+  `tongue_shift_front_mm`, `tongue_shift_up_mm`, in the template's space) and warp inside the template tongue (`warp_mean_mm`, `warp_p95_mm`,
   `warp_volume_ratio`), the template being the mean of the sessions, and image quality around the session's labels
   (`cnr`: median absolute difference between the tissue 1.5 to 4 mm around the tongue, smoothed by 1 mm, and the
   tongue's median intensity, in units of the tongue interior's robust SD; `edge_sharpness`: median intensity gradient on
