@@ -83,13 +83,13 @@ binds=
 while read -r dir; do binds+="$dir:$dir:ro,"; done < <(for f in "${imgs[@]}" "${qa_args[@]:1}"; do dirname "$f"; done | sort -u)
 binds+=$(dirname "$out")
 
-export APPTAINERENV_OMP_NUM_THREADS=1
-export APPTAINERENV_MKL_NUM_THREADS=1
-export APPTAINERENV_OPENBLAS_NUM_THREADS=1
+export APPTAINERENV_OMP_NUM_THREADS=$cpus
+export APPTAINERENV_MKL_NUM_THREADS=$cpus
+export APPTAINERENV_OPENBLAS_NUM_THREADS=$cpus
 export APPTAINERENV_NIPYPE_NO_ET=1
 export APPTAINERENV_LATS_ATLAS_THREADS=$cpus
 
-cmd=(apptainer run --cleanenv --bind "$binds" "$sif" -o "$out" -j 1 "$@" "${qa_args[@]}" "${imgs[@]}")
+cmd=(apptainer run --cleanenv --bind "$binds" "$sif" -o "$out" -c MultiProc -j "$cpus" "$@" "${qa_args[@]}" "${imgs[@]}")
 printf 'command:'
 printf ' %q' "${cmd[@]}"
 echo

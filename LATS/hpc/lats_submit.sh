@@ -15,9 +15,9 @@ Required:
 Slurm:
   -p, --partition NAME
   -A, --account NAME
-  -c, --cpus N             CPUs per run (default: 8; 1 with --qa). The atlas step registers
-                           this many atlases at once; the rest of LATS runs on
-                           one thread (-j 1), so a repeated run gives identical results
+  -c, --cpus N             CPUs per run (default: 8; 1 with --qa), used by every step
+                           (LATS runs with -c MultiProc -j N); a repeated run can differ
+                           slightly, so keep each person's sessions in one run
   -m, --mem SIZE           memory per run (default: 16G)
   -t, --time T             time limit per run (default: 08:00:00)
   -P, --max-parallel N     runs at once (default: 20)

@@ -192,7 +192,7 @@ def test_submit_and_task(bids, env, tmp_path):
     binds = call[3].split(",")
     assert call[:3] == ["run", "--cleanenv", "--bind"] and binds[-1] == str(Path(row[2]).parent)
     assert sorted(binds[:-1]) == sorted({f"{Path(x).parent}:{Path(x).parent}:ro" for x in row[3:]})
-    assert call[4:] == [str(sif), "-o", row[2], "-j", "1", *lats, *row[3:]]
+    assert call[4:] == [str(sif), "-o", row[2], "-c", "MultiProc", "-j", "4", *lats, *row[3:]]
     assert "done:" in r.stdout
 
     Path(env["STUB_LOG"]).unlink()
