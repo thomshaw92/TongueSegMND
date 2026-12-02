@@ -35,11 +35,12 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ "$STUB_MODE" = ok ]; then
-  mkdir -p "$out/stats" "$out/qc"; echo x > "$out/stats/volumes.csv"; echo {} > "$out/qc/flags.json"
+  mkdir -p "$out/details/stats" "$out/details/qc"; echo x > "$out/details/stats/volumes.csv"; echo {} > "$out/details/qc/flags.json"
+  echo {} > "$out/$(basename "$out")_flags.json"
   if [ -n "${qa:-}" ]; then
     h() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -d' ' -f1; }
     j=${qa%.nii.gz}.json
-    printf '{"sha256": "%s", "sidecar_sha256": "%s"}\\n' "$(h "$qa")" "$(h "$j")" > "$out/qa_applied.json"
+    printf '{"sha256": "%s", "sidecar_sha256": "%s"}\\n' "$(h "$qa")" "$(h "$j")" > "$out/details/qa_applied.json"
   fi
 fi
 """
@@ -138,8 +139,12 @@ def test_lists_options(bids, env, tmp_path):
     assert len(_rows(tmp_path / "c/longitudinal.tsv")[0][3:]) == 2
     assert "ses-10\tbeyond --max-sessions 2" in (tmp_path / "c/excluded.tsv").read_text()
 
-    done = bids / "derivatives/lats/longitudinal/sub-01/qc/flags.json"
+    done = bids / "derivatives/lats/longitudinal/sub-01/sub-01_flags.json"
     done.parent.mkdir(parents=True)
+    (done.parent / "qc").mkdir()
+    (done.parent / "qc/flags.json").write_text("x")
+    _run("lats_make_lists.sh", "-b", bids, "-o", "d0", "--skip-done", env=env, cwd=tmp_path)
+    assert [r[0] for r in _rows(tmp_path / "d0/longitudinal.tsv")] == ["sub-01", "sub-06"], "a run from an older LATS is listed, to be laid out"
     done.write_text("x")
     _run("lats_make_lists.sh", "-b", bids, "-o", "d", "--skip-done", env=env, cwd=tmp_path)
     assert [r[0] for r in _rows(tmp_path / "d/longitudinal.tsv")] == ["sub-06"]
@@ -175,11 +180,11 @@ def test_submit_and_task(bids, env, tmp_path):
     lats = ["-M", "T1w", "--prior-refine"]
     r = _run("lats_task.sh", frozen, sif, *lats, env=env, cwd=tmp_path, extra_env=slurm, ok=False)
     assert r.returncode == 1 and "FAILED: sub-06" in r.stderr
-    assert not (Path(_rows(frozen)[1][2]) / "inputs.txt").exists(), "inputs.txt marks a run that finished"
-    Path(_rows(frozen)[1][2], "stats").mkdir()
-    Path(_rows(frozen)[1][2], "stats/volumes.csv").write_text("left by a run that stopped after the stats")
+    assert (Path(_rows(frozen)[1][2]) / "inputs.txt").read_text().splitlines() == _rows(frozen)[1][3:], "LATS names the sessions from inputs.txt"
+    Path(_rows(frozen)[1][2], "details/qc").mkdir(parents=True)
+    Path(_rows(frozen)[1][2], "details/qc/flags.json").write_text("left by a run that stopped before it was laid out")
     r = _run("lats_task.sh", frozen, sif, *lats, env=env, cwd=tmp_path, extra_env=slurm, ok=False)
-    assert "FAILED: sub-06" in r.stderr and "qc/flags.json present: no" in r.stderr, "volumes.csv alone is not a finished run"
+    assert "FAILED: sub-06" in r.stderr and "finished and arranged: no" in r.stderr, "only the top-level flags mark a finished run"
     r = _run("lats_task.sh", frozen, sif, *lats, env=env, cwd=tmp_path, extra_env={**slurm, "STUB_FLOCK": "1"}, ok=False)
     assert r.returncode == 1 and "another task is running LATS" in r.stderr and "FAILED" not in r.stderr
     r = _run("lats_task.sh", frozen, sif, *lats, env=env, cwd=tmp_path, extra_env={**slurm, "STUB_FLOCK": "71"}, ok=False)
@@ -305,11 +310,29 @@ def test_task_checks_sessions(bids, env, tmp_path):
     assert len(_rows(tmp_path / "lists/longitudinal.tsv")[0]) == 6
     r = task(ok=False)
     assert r.returncode == 1 and "sessions changed: resubmit just this line (--tasks) with --overwrite" in r.stderr
-    (out / "pre_qa").mkdir()
+    (out / "details/pre_qa").mkdir()
     r = task(ok=False)
     assert r.returncode == 1 and "through QA" in r.stderr and "--overwrite" not in r.stderr
     r = _run("lats_make_lists.sh", "-b", bids, "-o", "lists", "--skip-done", env=env, cwd=tmp_path)
     assert "through QA" in r.stderr and "--overwrite" not in r.stderr
-    (out / "pre_qa").rmdir()
+    (out / "details/pre_qa").rmdir()
     task("--overwrite")
     assert len((out / "inputs.txt").read_text().splitlines()) == 3
+
+
+def test_task_lays_out_a_run_from_an_older_lats(bids, env, tmp_path):
+    _run("lats_make_lists.sh", "-b", bids, "-o", "lists", env=env, cwd=tmp_path)
+    sif = tmp_path / "lats.sif"
+    sif.write_text("")
+    row = _rows(tmp_path / "lists/longitudinal.tsv")[0]
+    out = Path(row[2])
+    (out / "qc").mkdir(parents=True)
+    (out / "qc/flags.json").write_text("{}")
+    (out / "inputs.txt").write_text("\n".join(row[3:-1]) + "\n")
+    task = lambda: _run("lats_task.sh", "lists/longitudinal.tsv", sif, "-M", "T1w", env=env, cwd=tmp_path,
+                        extra_env={"SLURM_ARRAY_TASK_ID": "1", "STUB_MODE": "ok"}, ok=False)
+    r = task()
+    assert r.returncode == 1 and "sessions changed" in r.stderr and not Path(env["STUB_LOG"]).exists()
+    (out / "inputs.txt").write_text("\n".join(row[3:]) + "\n")
+    r = task()
+    assert r.returncode == 0 and Path(env["STUB_LOG"]).exists(), "the container lays out the finished run"

@@ -38,8 +38,9 @@ LATS options: everything after "--" replaces the default
 
 The list is copied into the logs folder at submission and the tasks read that
 copy, so remaking the lists does not change a running job. A finished run
-(qc/flags.json exists) is skipped, so resubmitting a list only redoes the
-missing runs. With --qa, a run is skipped when its qa_applied.json matches
+(its folder has its *_flags.json) is skipped, so resubmitting a list only
+redoes the missing runs; a finished run from an older LATS is moved into the
+current layout. With --qa, a run is skipped when details/qa_applied.json matches
 the QA labels and their record; a run whose re-apply failed is redone with
 --qa, as a submit without --qa refuses a folder that has been through QA.
 EOF

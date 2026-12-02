@@ -32,15 +32,17 @@ qa_labels() {
 qa_included() { local j=${1%.nii.gz}.json; [ -f "$j" ] && grep -q '"status": "done"' "$j" && grep -q '"decision": "include"' "$j"; }
 qa_applied() {
   local j=${2%.nii.gz}.json
-  grep -q "\"sha256\": \"$(sha256 "$2")\"" "$1/qa_applied.json" 2>/dev/null || return 1
-  if [ -f "$j" ]; then grep -q "\"sidecar_sha256\": \"$(sha256 "$j")\"" "$1/qa_applied.json"
-  else grep -q '"sidecar_sha256": null' "$1/qa_applied.json"; fi
+  grep -q "\"sha256\": \"$(sha256 "$2")\"" "$1/details/qa_applied.json" 2>/dev/null || return 1
+  if [ -f "$j" ]; then grep -q "\"sidecar_sha256\": \"$(sha256 "$j")\"" "$1/details/qa_applied.json"
+  else grep -q '"sidecar_sha256": null' "$1/details/qa_applied.json"; fi
 }
+arranged() { compgen -G "$1/*_flags.json" >/dev/null; }
+finished() { arranged "$1" || [ -f "$1/details/qc/flags.json" ] || [ -f "$1/qc/flags.json" ]; }
 case " $* " in *" --overwrite "*) ow=1 ;; *) ow=0 ;; esac
-if [ "$ow" = 0 ] && [ -f "$out/qc/flags.json" ]; then
+if [ "$ow" = 0 ] && finished "$out"; then
   if [ ! -f "$out/inputs.txt" ]; then echo "note: no inputs.txt in $out, sessions not checked"
   elif [ "$(cat "$out/inputs.txt")" != "$(printf '%s\n' "${imgs[@]}")" ]; then
-    if [ -e "$out/qa_applied.json" ] || [ -e "$out/pre_qa" ]; then
+    if [ -e "$out/details/qa_applied.json" ] || [ -e "$out/details/pre_qa" ]; then
       echo "sessions changed in a run that has been through QA, which LATS does not overwrite: move $out aside, rerun, and redo its QA" >&2
     else echo "sessions changed: resubmit just this line (--tasks) with --overwrite added to the LATS options after --: $out" >&2; fi
     exit 1
@@ -54,14 +56,14 @@ if [ -n "${LATS_QA_DIR:-}" ]; then
     exit 0
   fi
   want=$qa_file
-  if qa_applied "$out" "$qa_file" && [ -f "$out/qc/flags.json" ]; then
+  if qa_applied "$out" "$qa_file" && arranged "$out"; then
     echo "QA labels already applied: $qa_file"
     exit 0
   fi
   qa_args=(--qa-labels "$qa_file")
   echo "qa labels: $qa_file"
-elif [ "$ow" = 0 ] && [ -f "$out/qc/flags.json" ]; then
-  echo "already done, skipping: $out/qc/flags.json exists"
+elif [ "$ow" = 0 ] && arranged "$out"; then
+  echo "already done, skipping: $out"
   exit 0
 fi
 for img in "${imgs[@]}"; do
@@ -89,6 +91,7 @@ export APPTAINERENV_OPENBLAS_NUM_THREADS=$cpus
 export APPTAINERENV_NIPYPE_NO_ET=1
 export APPTAINERENV_LATS_ATLAS_THREADS=$cpus
 
+printf '%s\n' "${given[@]}" >"$out/inputs.txt"
 cmd=(apptainer run --cleanenv --bind "$binds" "$sif" -o "$out" -c MultiProc -j "$cpus" "$@" "${qa_args[@]}" "${imgs[@]}")
 printf 'command:'
 printf ' %q' "${cmd[@]}"
@@ -99,9 +102,8 @@ rc=0
 echo "end: $(date '+%Y-%m-%d %H:%M:%S'), lats exit code $rc"
 applied=yes
 [ -z "$want" ] || qa_applied "$out" "$want" || applied=no
-if [ "$rc" -ne 0 ] || [ ! -f "$out/qc/flags.json" ] || [ "$applied" = no ]; then
-  echo "FAILED: $id (lats exit code $rc; qc/flags.json present: $([ -f "$out/qc/flags.json" ] && echo yes || echo no)${want:+; QA labels applied: $applied})" >&2
+if [ "$rc" -ne 0 ] || ! arranged "$out" || [ "$applied" = no ]; then
+  echo "FAILED: $id (lats exit code $rc; finished and arranged: $(arranged "$out" && echo yes || echo no)${want:+; QA labels applied: $applied})" >&2
   exit 1
 fi
-printf '%s\n' "${given[@]}" >"$out/inputs.txt"
-echo "done: $out/stats/volumes.csv"
+echo "done: $out"
