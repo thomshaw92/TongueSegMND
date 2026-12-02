@@ -82,10 +82,21 @@ def test_unfinished_and_busy_runs_are_skipped(tmp_path, capsys):
 def test_lats_lays_out_an_older_finished_run_and_restarts_an_unfinished_one(tmp_path, monkeypatch):
     from lats.cli import main as lats
     out = _old_run(tmp_path)
-    assert lats(["-o", str(out), "-R", "docker", str(tmp_path / "a.nii.gz")]) == 0
+    assert lats(["-o", str(out), "-R", "docker", "/raw/x0.nii.gz", "/raw/x1.nii.gz", "--dry-run"]) == 1
+    assert not (out / "details/lats_run.json").exists(), "a dry run moves nothing"
+    assert lats(["-o", str(out), "-R", "docker", "/raw/other.nii.gz"]) == 1
+    assert (out / "lats_run.json").is_file() and (out / "stats/volumes.csv").is_file(), "other images: refused, nothing moved or deleted"
+    (out / "pre_qa").mkdir()
+    assert lats(["-o", str(out), "-R", "docker", "/raw/other.nii.gz", "--overwrite"]) == 1 and (out / "stats").is_dir()
+    (out / "pre_qa").rmdir()
+    assert lats(["-o", str(out), "-R", "docker", "/raw/x0.nii.gz", "/raw/x1.nii.gz"]) == 0
     assert (out / "sub-01_flags.json").is_file() and (out / "details/lats_run.json").is_file()
     old = _old_run(tmp_path, name="sub-03")
     (old / "qc/flags.json").unlink()
+    mine = tmp_path / "mine"
+    (mine / "labels").mkdir(parents=True)
+    (mine / "labels/manual.nii.gz").write_text("not from LATS")
+    (mine / "sub-01_ses-01_labels.nii.gz").write_text("not from LATS")
 
     class Failing:
         def run(self, **kw):
@@ -96,3 +107,25 @@ def test_lats_lays_out_an_older_finished_run_and_restarts_an_unfinished_one(tmp_
     assert lats(["-o", str(old), "-R", "docker", str(tmp_path / "a.nii.gz")]) == 1
     assert sorted(p.name for p in old.iterdir()) == ["details", "inputs.txt"]
     assert [p.name for p in (old / "details").iterdir()] == ["lats_run.json"]
+    assert lats(["-o", str(mine), "-R", "docker", str(tmp_path / "a.nii.gz")]) == 1
+    assert (mine / "labels/manual.nii.gz").is_file() and (mine / "sub-01_ses-01_labels.nii.gz").is_file(), "only LATS's own files go"
+
+
+def test_an_interrupted_clean_up_is_finished_and_one_bad_run_does_not_stop_the_rest(tmp_path, monkeypatch, capsys):
+    import lats.arrange as A
+    out = _old_run(tmp_path)
+    arrange(out)
+    with zipfile.ZipFile(out / "work.zip") as z:
+        z.extract("intermediate/reg/tp00_1Warp.nii.gz", out / "details")
+    arrange(out)
+    assert not (out / "details/intermediate/reg").exists() and (out / "work.zip").is_file()
+    (out / "details/intermediate/reg").mkdir()
+    (out / "details/intermediate/reg/new.mat").write_text("not in the zip")
+    with pytest.raises(RuntimeError, match="both work.zip"):
+        arrange(out)
+    real = A.arrange
+    monkeypatch.setattr(A, "arrange", lambda o: (_ for _ in ()).throw(IndexError("odd")) if o.name == "bad" else real(o))
+    (tmp_path / "bad").mkdir()
+    good = _old_run(tmp_path, name="sub-02")
+    assert A.main([str(tmp_path / "bad"), str(good)]) == 1 and (good / "sub-01_flags.json").is_file()
+    assert "IndexError" in capsys.readouterr().err

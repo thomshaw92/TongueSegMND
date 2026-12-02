@@ -17,11 +17,16 @@ from .metrics import POSITION_LIMITS, final_labels, position_flags, write_sessio
 from .utils.paths import (OLD_LAYOUT, details_dir, flags_path, intermediate_dir, labels_dir, manifest_path, qc_dir, sst_dir,
                           stats_dir, work_zip)
 
-TOP = ("_volumes.csv", "_change.csv", "_sessions.csv", "_flags.json", "_template.nii.gz", "_labels.nii.gz")
-
-
 def old_layout(out: Path) -> bool:
-    return not details_dir(out).exists() and any((out / n).exists() for n in OLD_LAYOUT)
+    return (Path(out) / "lats_run.json").is_file()
+
+
+def convert(out: Path) -> None:
+    """Moves an older LATS run's outputs into details/."""
+    details_dir(out).mkdir(exist_ok=True)
+    for n in OLD_LAYOUT:
+        if (out / n).exists():
+            shutil.move(str(out / n), str(details_dir(out) / n))
 
 
 def finished(out: Path) -> bool:
@@ -46,12 +51,31 @@ def names(out: Path) -> tuple[str, list[str], str]:
     return sub, ses, f"{sub}_{ses[0]}" if len(ses) == 1 and ses[0].startswith("ses-") else sub
 
 
+def _targets(out: Path):
+    """(sessions, prefix, files copied to the top level, tables copied with a session column) as (source, target)."""
+    sub, ses, prefix = names(out)
+    copies = [(sst_dir(out) / "T_template0.nii.gz", out / f"{prefix}_template.nii.gz"),
+              (final_labels(out), out / f"{prefix}_template_labels.nii.gz")]
+    for i, s in enumerate(ses):
+        copies += [(labels_dir(out) / f"tp{i:02d}.nii.gz", out / f"{sub}_{s}_labels.nii.gz"),
+                   (qc_dir(out) / f"tp{i:02d}.png", out / "qc" / f"{sub}_{s}.png")]
+    tables = [(stats_dir(out) / "volumes.csv", out / f"{prefix}_volumes.csv"),
+              (stats_dir(out) / "sessions.csv", out / f"{prefix}_sessions.csv")]
+    if len(ses) > 1:
+        tables.append((stats_dir(out) / "longitudinal.csv", out / f"{prefix}_change.csv"))
+    return ses, prefix, copies, tables
+
+
 def clear(out: Path) -> None:
-    """Removes the top-level files an earlier arrange wrote."""
-    for p in Path(out).iterdir():
-        if p.is_file() and p.name.endswith(TOP):
-            p.unlink()
-    shutil.rmtree(Path(out) / "qc", ignore_errors=True)
+    """Removes the top-level files arrange writes for this run."""
+    out = Path(out)
+    if not manifest_path(out).is_file():
+        return
+    _, prefix, copies, tables = _targets(out)
+    for _, dst in copies + tables + [(None, out / f"{prefix}_flags.json")]:
+        dst.unlink(missing_ok=True)
+    if (out / "qc").is_dir() and not any((out / "qc").iterdir()):
+        (out / "qc").rmdir()
 
 
 def pack(out: Path) -> None:
@@ -61,17 +85,22 @@ def pack(out: Path) -> None:
     if not files:
         return
     if work_zip(out).exists():
-        raise RuntimeError(f"{out} has both work.zip and unzipped working files in {src}; remove one of them")
-    part = work_zip(out).with_suffix(".zip.part")
-    with zipfile.ZipFile(part, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
-        for p in files:
-            z.write(p, p.relative_to(details_dir(out)))
-    with zipfile.ZipFile(part) as z:
-        if z.testzip() is not None or len(z.namelist()) != len(files):
-            raise RuntimeError(f"{part} failed its check; the working files are kept")
-    part.replace(work_zip(out))
-    for p in files:
-        p.unlink()
+        with zipfile.ZipFile(work_zip(out)) as z:
+            whole = z.testzip() is None and {p.relative_to(details_dir(out)).as_posix() for p in files} <= set(z.namelist())
+        if not whole:
+            raise RuntimeError(f"{out} has both work.zip and unzipped working files in {src}; remove one of them")
+    else:
+        part = work_zip(out).with_suffix(".zip.part")
+        with zipfile.ZipFile(part, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
+            for p in files:
+                z.write(p, p.relative_to(details_dir(out)))
+        with zipfile.ZipFile(part) as z:
+            if z.testzip() is not None or len(z.namelist()) != len(files):
+                raise RuntimeError(f"{part} failed its check; the working files are kept")
+        part.replace(work_zip(out))
+    for p in src.rglob("*"):
+        if p.is_file() and not p.name.endswith("_cropEnhanced.nii.gz"):
+            p.unlink()
     for d in sorted(src.rglob("*"), reverse=True) + [src]:
         if d.is_dir() and not any(d.iterdir()):
             d.rmdir()
@@ -106,31 +135,21 @@ def _with_session(src: Path, dst: Path, ses: list[str]) -> None:
 def arrange(out: Path, zip_work: bool = True) -> None:
     out = Path(out)
     if old_layout(out):
-        if not (out / "qc" / "flags.json").is_file():
+        if not ((out / "qc" / "flags.json").is_file() or (out / "pre_qa").is_dir()):
             raise ValueError(f"{out} holds an unfinished run from an older LATS")
-        details_dir(out).mkdir()
-        for n in OLD_LAYOUT:
-            if (out / n).exists():
-                shutil.move(str(out / n), str(details_dir(out) / n))
+        convert(out)
     if not finished(out):
         raise ValueError(f"{out} holds no finished LATS run")
-    sub, ses, prefix = names(out)
     if not (stats_dir(out) / "sessions.csv").is_file():
         write_session_metrics(out)
-    copies = [(sst_dir(out) / "T_template0.nii.gz", out / f"{prefix}_template.nii.gz"),
-              (final_labels(out), out / f"{prefix}_template_labels.nii.gz")]
-    for i, s in enumerate(ses):
-        copies += [(labels_dir(out) / f"tp{i:02d}.nii.gz", out / f"{sub}_{s}_labels.nii.gz"),
-                   (qc_dir(out) / f"tp{i:02d}.png", out / "qc" / f"{sub}_{s}.png")]
     clear(out)
+    ses, prefix, copies, tables = _targets(out)
     for src, dst in copies:
         if src.is_file():
             dst.parent.mkdir(exist_ok=True)
             shutil.copyfile(src, dst)
-    _with_session(stats_dir(out) / "volumes.csv", out / f"{prefix}_volumes.csv", ses)
-    if len(ses) > 1:
-        _with_session(stats_dir(out) / "longitudinal.csv", out / f"{prefix}_change.csv", ses)
-    _with_session(stats_dir(out) / "sessions.csv", out / f"{prefix}_sessions.csv", ses)
+    for src, dst in tables:
+        _with_session(src, dst, ses)
     if zip_work:
         pack(out)
     flags = json.loads(flags_path(out).read_text())
@@ -157,8 +176,8 @@ def main(argv: list[str] | None = None) -> int:
         except BlockingIOError:
             print(f"skipped {out}: a LATS task is running in it", file=sys.stderr)
             failed += 1
-        except (OSError, ValueError, RuntimeError, KeyError) as exc:
-            print(f"skipped {out}: {exc}", file=sys.stderr)
+        except Exception as exc:
+            print(f"skipped {out}: {type(exc).__name__}: {exc}", file=sys.stderr)
             failed += 1
         finally:
             if fd:

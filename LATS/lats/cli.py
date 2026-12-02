@@ -117,7 +117,7 @@ def _build_parser() -> argparse.ArgumentParser:
     qa.add_argument("--qa-labels", type=Path, default=None,
                     help="corrected template labels from the QA app (derivatives/lats-qa); re-applies them to the "
                          "sessions of the finished run in -o, reusing its template and registrations, and uses the "
-                         "midline saved with them. The original run's outputs are kept in pre_qa/; a later re-apply "
+                         "midline saved with them. The original run's outputs are kept in details/pre_qa/; a later re-apply "
                          "replaces the previous re-apply's outputs")
     lat = p.add_argument_group("lateralisation")
     lat.add_argument("--midline-label", type=int, default=4,
@@ -255,25 +255,31 @@ def main(argv: list[str] | None = None) -> int:
     config = _config_from_args(args)
     out = config.output_prefix
     legacy = False
-    if not args.check_deps:
-        from .arrange import arrange, arranged, finished, old_layout
+    if not (args.check_deps or args.dry_run):
+        from .arrange import arrange, arranged, convert, finished, old_layout
+        legacy = old_layout(out)
+        run = out / "lats_run.json" if legacy else manifest_path(out)
+        same = lambda: run.is_file() and [t["image"] for t in json.loads(run.read_text())["timepoints"]] == [
+            str(tp.image) for tp in config.timepoints]
         try:
-            if old_layout(out) and (out / "qc" / "flags.json").is_file() and not args.overwrite:
-                arrange(out)
-                if not config.qa_labels:
-                    print(f"Moved the finished run in {out}, from an older LATS, into the current layout")
-                    return 0
-            elif not (args.overwrite or config.qa_labels) and finished(out) and not arranged(out):
+            if legacy and not args.overwrite and same() and ((out / "qc" / "flags.json").is_file() or (out / "pre_qa").is_dir()):
+                convert(out)
+                legacy = False
+            run = manifest_path(out)
+            if not (args.overwrite or config.qa_labels) and finished(out) and not arranged(out) and same():
                 arrange(out, zip_work=not config.keep_tmp)
                 print(f"Arranged the finished run in {out}")
                 return 0
-        except (OSError, ValueError, RuntimeError) as exc:
+        except Exception as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
-        legacy = old_layout(out)
-        if legacy and any((out / n).exists() for n in ("qa_applied.json", "pre_qa")):
-            print(f"error: {out} holds a run from an older LATS that has been through QA; move it aside and start again",
+        if legacy and not config.qa_labels and any((out / n).exists() for n in ("pre_qa", "qa_applied.json")):
+            print(f"error: {out} has been through QA (pre_qa/ or qa_applied.json); write a full run to a new -o",
                   file=sys.stderr)
+            return 1
+        if legacy and not args.overwrite and (out / "qc" / "flags.json").is_file():
+            print(f"error: {out} already holds a finished LATS run for other images; pass --overwrite to delete its "
+                  "outputs and run again, or use a new -o", file=sys.stderr)
             return 1
     if not (args.check_deps or config.qa_labels) and (qa_applied_path(out).exists() or pre_qa_dir(out).exists()):
         print(f"error: {out} has been through QA (details/qa_applied.json or details/pre_qa/); "
@@ -315,22 +321,25 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if config.qa_labels:
-        from .arrange import unpack
+        from .arrange import pack, unpack
         from .reapply import prepare_reapply
         try:
             unpack(out)
             qa_read = prepare_reapply(config)
         except (OSError, ValueError, RuntimeError) as exc:
+            if flags_path(out).is_file():
+                pack(out)
             print(f"error: {exc}", file=sys.stderr)
             return 1
     elif args.overwrite or legacy:
         from .arrange import clear
-        if legacy:
+        if legacy and not args.overwrite:
             print(f"note: deleting the unfinished run from an older LATS in {out} and starting again", file=sys.stderr)
-        for p in [out / n for n in OLD_LAYOUT] + [details_dir(out), work_zip(out), out.parent / f"{out.name}_nipype"]:
-            shutil.rmtree(p) if p.is_dir() else p.unlink(missing_ok=True)
         if out.is_dir():
             clear(out)
+        old = [out / n for n in OLD_LAYOUT] + [out.parent / f"{out.name}_nipype"] if legacy else []
+        for p in old + [details_dir(out), work_zip(out)]:
+            shutil.rmtree(p) if p.is_dir() else p.unlink(missing_ok=True)
     if not config.qa_labels:
         sd = sst_dir(out)
         if not config.prior_refine:

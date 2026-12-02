@@ -34,11 +34,14 @@ def position_flags(rows: list[dict]) -> list[str]:
 
 
 def final_labels(out: Path) -> Path:
-    """The run's final template labels: the QA labels after a re-apply, otherwise the last step that ran."""
-    run = json.loads(manifest_path(out).read_text())
+    """The run's final template labels: after a re-apply the QA labels it kept, otherwise the last step that ran."""
+    kept = sst_dir(out) / "qa_labels.nii.gz"
     qa = json.loads(qa_applied_path(out).read_text()).get("qa_labels") if qa_applied_path(out).is_file() else None
+    if qa:
+        return kept if kept.is_file() else Path(qa)
+    run = json.loads(manifest_path(out).read_text())
     name = "sst_seg_autofix" if run.get("autofix", True) else "sst_seg_refined" if run.get("prior_refine") else "sst_seg"
-    return Path(qa) if qa else sst_dir(out) / f"{name}.nii.gz"
+    return sst_dir(out) / f"{name}.nii.gz"
 
 
 def _rotation(m):
@@ -56,10 +59,9 @@ def _robust(v):
 
 
 def image_quality(image, labels) -> dict:
-    """cnr: median distance of the tissue 1.5 to 4 mm around the tongue (smoothed by 1 mm, so that brighter and darker
-    neighbours both count) from the tongue's median intensity, over the tongue interior's robust SD. edge_sharpness
-    (1/mm): median intensity gradient on the tongue boundary over that contrast. cv_<muscle>: robust coefficient of
-    variation inside each muscle."""
+    """cnr: median absolute difference between the tissue 1.5 to 4 mm around the tongue, smoothed by 1 mm, and the
+    tongue's median intensity, over the tongue interior's robust SD. edge_sharpness (1/mm): median intensity gradient
+    on the tongue boundary over that difference. cv_<muscle>: robust coefficient of variation inside each muscle."""
     img, lab_img = nib.load(str(image)), nib.load(str(labels))
     lab = np.rint(np.asanyarray(lab_img.dataobj)).astype(np.int16)
     if img.shape[:3] != lab.shape or not lab.any():

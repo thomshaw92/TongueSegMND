@@ -94,6 +94,8 @@ def prepare_reapply(config: LatsConfig) -> dict:
     now = [str(Path(tp.image).resolve()) for tp in config.timepoints]
     if before != now:
         raise ValueError(f"the sessions differ from the original run: {before} vs {now}")
+    from .arrange import clear
+    clear(out)
     qa_applied_path(out).unlink(missing_ok=True)
     shutil.rmtree(nipype_base_dir(out), ignore_errors=True)
     bands = sorted({m.groups() for d in (stats_dir(out), pre / "stats") for p in d.glob("bands_*.csv")
@@ -122,6 +124,7 @@ def write_applied(config: LatsConfig, read: dict) -> None:
     if failed:
         raise ValueError(f"{', '.join(failed)} could not be recomputed (error above), so the run is not marked as "
                          "re-applied; fix the cause, then run --qa-labels again")
+    shutil.copyfile(config.qa_labels, sst_dir(out) / "qa_labels.nii.gz")
     qa_applied_path(out).write_text(json.dumps({
         "qa_labels": str(config.qa_labels), **hashes, "midline_from": qa_midline(config) or None,
     }, indent=2) + "\n")

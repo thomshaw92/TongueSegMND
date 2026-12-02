@@ -211,7 +211,9 @@ def _no_checks(monkeypatch):
 def test_full_run_refuses_a_finished_run_unless_overwrite(tmp_path, capsys, monkeypatch):
     from lats.arrange import arrange
     cfg = _finished_run(tmp_path)
-    out, argv = cfg.output_prefix, ["-o", str(cfg.output_prefix), "-R", "docker", str(cfg.timepoints[0].image)]
+    out, argv = cfg.output_prefix, ["-o", str(cfg.output_prefix), "-R", "docker", *(str(tp.image) for tp in cfg.timepoints)]
+    assert main(argv[:-1]) == 1 and not (out / "out_flags.json").exists(), "other images: refused, not laid out"
+    assert main(argv + ["--dry-run"]) == 1 and not (out / "out_flags.json").exists(), "a dry run lays out nothing"
     assert main(argv) == 0 and (out / "out_flags.json").is_file(), "a finished run that was not laid out yet is laid out"
     assert main(argv) == 1
     assert "already holds a finished LATS run" in capsys.readouterr().err
@@ -233,7 +235,7 @@ def test_full_run_refuses_a_finished_run_unless_overwrite(tmp_path, capsys, monk
     assert main(argv + ["--overwrite"]) == 1
     assert sorted(p.name for p in out.iterdir()) == ["details", "notes.txt"], "only LATS's old outputs are deleted"
     assert sorted(p.name for p in (out / "details").iterdir()) == ["labels.txt", "lats_run.json"]
-    assert not (out.parent / "out_nipype").exists()
+    assert (out.parent / "out_nipype").is_dir(), "outside -o, and not an older LATS's cache here"
 
 
 def test_dry_run_of_a_reapply_needs_no_segmenter(tmp_path, capsys, monkeypatch):

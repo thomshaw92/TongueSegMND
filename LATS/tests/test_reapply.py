@@ -76,3 +76,25 @@ def test_linear_registrations_have_no_warps(tmp_path):
     cfg = _finished_run(tmp_path)
     assert all(reuse_files(dataclasses.replace(cfg, reg_transform=t))["warp"] == ["", ""] for t in "tra")
     assert reuse_files(cfg)["warp"][0].name == "tp00_1Warp.nii.gz"
+
+
+def test_a_reapply_clears_the_top_level_and_keeps_the_qa_labels(tmp_path, monkeypatch):
+    from lats.arrange import arrange, unpack
+    from lats.cli import main
+    cfg = _finished_run(tmp_path)
+    out = cfg.output_prefix
+    arrange(out)
+    wrong = tmp_path / "wrong_grid.nii.gz"
+    shutil.copy(cfg.output_prefix / "details/sst/T_template0.nii.gz", wrong)
+    monkeypatch.setattr("lats.cli.check_dependencies", lambda config: [])
+    monkeypatch.setattr("lats.utils.checks.preflight", lambda images: [])
+    argv = ["-o", str(out), "-R", "docker", "--qa-labels", str(wrong), *(str(tp.image) for tp in cfg.timepoints)]
+    assert main(argv) == 1 and (out / "work.zip").is_file() and not (out / "details/intermediate/reg").exists(), \
+        "a refused re-apply zips the working files again"
+    unpack(out)
+    cfg = dataclasses.replace(cfg, qa_labels=_qa_labels(tmp_path, INCLUDE))
+    read = prepare_reapply(cfg)
+    assert not (out / "out_flags.json").exists(), "a re-apply under way is not a finished run"
+    _reapplied(out, _fake_run(tmp_path, name="bands_src"))
+    write_applied(cfg, read)
+    assert (out / "details/sst/qa_labels.nii.gz").read_bytes() == cfg.qa_labels.read_bytes()
