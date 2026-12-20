@@ -49,7 +49,7 @@ def test_one_tongue_and_clip():
     assert (out[20, 10:12, 4:16] == 2).all()
 
 
-def test_cap_fills_gaps_in_superior_longitudinal_not_its_edge():
+def test_cap_covers_the_dorsum_out_to_its_edges():
     lab = np.zeros((22, 26, 20), np.int16)
     lab[3:19, 4:22, 4:17] = 1
     lab[4:19, 4:22, 14:17] = 2
@@ -57,7 +57,7 @@ def test_cap_fills_gaps_in_superior_longitudinal_not_its_edge():
     lab[8:10, 16:18, 14:17] = 1
     out = sl_cap(lab)
     assert (out[4:19, 11:13, 14:17] == 2).all() and (out[8:10, 16:18, 14:17] == 2).all()
-    assert (out[3, 4:22, 14:17] == 1).all(), "vertical outside the cap's footprint stays"
+    assert (out[3, 4:22, 14:17] == 2).all() and (out[3, 4:22, 13] == 1).all(), "the edge is capped, at the cap's thickness"
     assert (out[:, :, :14] == lab[:, :, :14]).all(), "only the cap's thickness changes"
 
 
@@ -200,7 +200,7 @@ def test_confidence_cut_drops_only_unsure_tongue(tmp_path, monkeypatch):
     kept, _ = autofix(lab, img, (1, 1, 1), tongue_prob=tp)
     cut, changed = autofix(lab, img, (1, 1, 1), tongue_prob=tp, prob_cut=0.99)
     assert kept[10:14, 10:14, 18].all() and not cut[8:16, 8:16, 18].any(), "lump kept without the cut, gone with it"
-    assert changed["prob_cut"] > 0 and (cut[:, :, :16] == kept[:, :, :16]).all(), "confident tongue untouched"
+    assert changed["prob_cut"] > 0 and ((cut[:, :, :16] > 0) == (kept[:, :, :16] > 0)).all(), "confident tongue kept"
     monkeypatch.setattr("lats.nodes.autofix._tongue_n4", lambda path, labels, d: np.asanyarray(nib.load(path).dataobj).astype(np.float32))
     nib.save(nib.Nifti1Image(lab.astype(np.uint8), np.eye(4)), str(tmp_path / "l.nii.gz"))
     nib.save(nib.Nifti1Image(img.astype(np.float32), np.eye(4)), str(tmp_path / "i.nii.gz"))
@@ -258,7 +258,7 @@ def test_autofix_equals_the_qa_app_reference():
     ref = Path(__file__).resolve().parents[1] / "postproc-qa" / "reference"
     sys.path.insert(0, str(ref))
     import postproc_ref as R
-    steps = {"inferior_clip": True, "sl_cap": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
+    steps = {"sl_cap": True, "thin": True, "keep_frac": 0.8, "inferior_clip": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
              "order": True, "dark_sd": 3.0, "prob_cut": 0.99, "smooth": True, "sigma": 1.0, "genio": True,
              "shave": True, "clean": True}
     zooms, rng = (1.0, 0.8, 1.2), np.random.default_rng(0)
@@ -303,7 +303,7 @@ def test_the_cap_is_restored_after_the_probability_cut_as_in_the_qa_app():
     patch = out[10:13, 10:13]
     top = np.take_along_axis(patch, (patch.shape[2] - 1 - np.argmax(patch[..., ::-1] > 0, 2))[..., None], 2)
     assert changed["prob_cut"] > 0 and changed["cap_after_cut"] > 0 and (top == 2).all(), "superior longitudinal back on top"
-    steps = {"inferior_clip": True, "sl_cap": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
+    steps = {"sl_cap": True, "thin": True, "keep_frac": 0.8, "inferior_clip": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
              "order": True, "dark_sd": 3.0, "prob_cut": 0.99, "smooth": True, "sigma": 1.0, "genio": True,
              "shave": True, "clean": True}
     assert (R.run_pipeline(lab.astype(np.int32), img, (1, 1, 1), steps, tongue_prob=prob) == out).all()

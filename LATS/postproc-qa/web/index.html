@@ -63,10 +63,10 @@
         <input type="range" id="mvYaw" min="-10" max="10" step="1" value="0" hidden>
         <input type="range" id="mvRoll" min="-10" max="10" step="1" value="0" hidden>
         <div class="row"><button id="mvReset">Reset move</button></div>
+        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="slCap"> Keep superior longitudinal as a cap over the whole dorsum</label><button class="info small" data-info="cap">i</button></div>
         <div class="ctlrow"><label class="ctl"><input type="checkbox" id="thin"> Thin superior longitudinal</label><button class="info small" data-info="thin">i</button></div>
-        <div class="sub-ctrl">keep <input type="range" id="keepFrac" min="0.6" max="1" step="0.01" value="0.88"> <span id="keepFracV">0.88</span></div>
+        <div class="sub-ctrl">keep <input type="range" id="keepFrac" min="0.6" max="1" step="0.01" value="0.8"> <span id="keepFracV">0.8</span></div>
         <div class="ctlrow"><label class="ctl"><input type="checkbox" id="inferiorClip"> Clip superior longitudinal below vertical</label><button class="info small" data-info="clip">i</button></div>
-        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="slCap"> Keep superior longitudinal as a continuous cap</label><button class="info small" data-info="cap">i</button></div>
         <div class="sub-ctrl">trim superior longitudinal, layers <input type="range" id="slTrim" min="0" max="6" step="1" value="2"> <span id="slTrimV">2</span><button class="info small" data-info="trims">i</button></div>
         <div class="sub-ctrl">trim inferior longitudinal, layers <input type="range" id="ilTrim" min="0" max="6" step="1" value="3"> <span id="ilTrimV">3</span></div>
         <div class="sub-ctrl">band, robust SD <input type="range" id="trimSd" min="1" max="3" step="0.25" value="2"> <span id="trimSdV">2</span></div>
@@ -108,12 +108,14 @@
         <div class="grades"><button data-g="1">1</button><button data-g="2">2</button><button data-g="3">3</button><button data-g="4">4</button><button data-g="5">5</button></div>
         <p class="anchor" data-anchor="seg_final"></p>
         <p id="flagNote" class="anchor"></p>
+        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="dental"> Filling or dental work causing artefact</label></div>
         <div class="row"><button id="include" class="primary">Include: save labels and go to next (S)</button></div>
         <div class="row"><button id="editHere">Edit here (E)</button><button id="keepLargest">Keep largest piece</button><button id="touchUp">Touch up in ITK-SNAP</button><button id="exclude">Exclude</button></div>
         <div id="editPanel" hidden>
-          <div class="row tools"><button data-tool="nav">Navigate (N)</button><button data-tool="paint">Paint (P)</button><button data-tool="erase">Erase (X)</button><button data-tool="erode">Erode</button><button data-tool="dilate">Dilate</button><button class="info small" data-info="tools">i</button></div>
+          <div class="row tools"><button data-tool="nav">Navigate (N)</button><button data-tool="paint">Paint (P)</button><button data-tool="erase">Erase (X)</button><button data-tool="erode">Erode</button><button data-tool="dilate">Dilate</button><button data-tool="fill">Artefact fill (F)</button><button class="info small" data-info="tools">i</button></div>
           <div class="row muscles" id="muscles"><button data-k="1" style="--c:230,38,38">1 vertical</button><button data-k="2" style="--c:38,204,64">2 sup-long</button><button data-k="3" style="--c:51,115,242">3 inf-long</button><button data-k="4" style="--c:250,204,26">4 genioglossus</button></div>
           <div class="sub-ctrl">brush <input type="range" id="brush" class="big" min="1" max="11" step="2" value="3"> <span id="brushV">3</span> voxels</div>
+          <div class="sub-ctrl">artefact fill radius <input type="range" id="fillR" class="big" min="4" max="20" step="1" value="6"> <span id="fillRV">6</span> mm</div>
           <div class="row"><button id="editUndo">Undo stroke (Z)</button></div>
         </div>
         <div id="touchPanel" hidden>
@@ -124,7 +126,7 @@
         <div class="row" id="frozenRow" hidden><button id="undoTouch">Undo hand edits</button></div>
         <div id="excludePanel" hidden>
           <select id="excludeReason">
-            <option>MRI unusable</option><option>segmentation unusable</option><option>wrong or missing anatomy</option><option>atlas step failed</option><option>tongue or jaw position differs from the other sessions</option><option>other (see notes)</option>
+            <option>MRI unusable</option><option>segmentation unusable</option><option>wrong or missing anatomy</option><option>atlas step failed</option><option>tongue or jaw position differs from the other sessions</option><option>filling or dental work causing artefact</option><option>other (see notes)</option>
           </select>
           <button id="confirmExclude">Exclude and go to next</button>
         </div>

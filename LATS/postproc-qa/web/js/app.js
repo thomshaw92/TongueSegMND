@@ -1,7 +1,7 @@
 import { readNifti, writeNiftiLabels, gunzipIfNeeded, sameAffine } from './nifti.js';
 import { runPipeline, largestPiece, moveRotation, moveVolumes, tongueCentre, qcMetrics, midlinePlane, adjustPlane, lateralCounts, planeMask, shapeChecks, SHAPE_FLAGS, rasOrder, toRas, fromRas } from './postproc.js';
 import * as Q from './qa.js';
-import { brushVoxels, applyTool } from './edit.js';
+import { brushVoxels, applyTool, artefactFill } from './edit.js';
 
 const $ = (id) => document.getElementById(id);
 const LABEL_LUT = {
@@ -9,7 +9,7 @@ const LABEL_LUT = {
   I: [0, 1, 2, 3, 4], labels: ['bg', 'vertical', 'sup-long', 'inf-long', 'genioglossus'],
 };
 const MIDLINE_LUT = { R: [0, 255], G: [0, 255], B: [0, 255], A: [0, 255], I: [0, 1], labels: ['bg', 'midline'] };
-const GENTLE = { thin: false, keepFrac: 0.88, inferiorClip: true, slCap: true, slTrim: 2, ilTrim: 3, trimSd: 2, darkSd: 3, probCut: 0.99,
+const GENTLE = { thin: true, keepFrac: 0.8, inferiorClip: true, slCap: true, slTrim: 2, ilTrim: 3, trimSd: 2, darkSd: 3, probCut: 0.99,
   followDorsum: true, order: true, smooth: true, sigma: 1, genio: true, shave: true, clean: true, mirror: false,
   mvX: 0, mvY: 0, mvZ: 0, mvPitch: 0, mvYaw: 0, mvRoll: 0 };
 const TOGGLES = Object.keys(GENTLE).filter(k => typeof GENTLE[k] === 'boolean');
@@ -26,11 +26,11 @@ band across the top quarter of the tongue from the front of the palate; the air 
 labelled. Inferior longitudinal lies alongside the salivary glands and mylohyoid; the mylohyoid (the floor of the mouth) is
 not a tongue muscle.</p>`;
 const INFO = {
-  thin: `<p><b>Thin superior longitudinal</b> (off by default) keeps the share of superior longitudinal set by keep, nearest
+  thin: `<p><b>Thin superior longitudinal</b> (on by default, keep 0.8; runs after the cap) keeps the share of superior longitudinal set by keep, nearest
 the tongue surface, and gives the deeper superior longitudinal voxels to the nearest other muscle.</p>`,
-  clip: '<p><b>Clip</b> stops superior longitudinal wrapping under the tongue: none may sit below the lowest vertical voxel. Such voxels join the other muscles around them, and those touching no other muscle are removed.</p>',
-  cap: `<p><b>Cap</b> keeps superior longitudinal continuous over the dorsum: where vertical reaches the top of the tongue
-inside the area superior longitudinal covers, its top voxels become superior longitudinal at the cap's median thickness. With the confidence cut on, the cap runs
+  clip: '<p><b>Clip</b> (runs after thin) stops superior longitudinal wrapping under the tongue: none may sit below the lowest vertical voxel. Such voxels join the other muscles around them, and those touching no other muscle are removed.</p>',
+  cap: `<p><b>Cap</b> (runs first) makes superior longitudinal cover the whole dorsum: wherever vertical reaches the top of the tongue,
+out to its edges, its top voxels become superior longitudinal at the cap's median thickness. With the confidence cut on, the cap runs
 again after it, as the cut can peel superior longitudinal off the top.</p>`,
   trims: `<p><b>Trims</b> remove superior and inferior longitudinal voxels on the tongue's outer surface whose intensity is
 outside that muscle's own band (its median plus or minus the band's robust SDs, from its interior), up to the set number of layers; 0 turns a trim
@@ -94,7 +94,10 @@ muscle one layer outwards. Erode and Dilate can work on several muscles at once:
 second click removes it. Where background touches two chosen muscles, Dilate gives the background voxel to the muscle with
 more voxels next to it. Erode and Dilate change no other muscle; to move a boundary between muscles, use Paint. One stroke
 changes one layer, however often the brush passes over a spot; for another layer, do another stroke. <b>Navigate</b> (N)
-stops editing; the mouse wheel moves through slices. Z, Cmd+Z or Ctrl+Z undoes a stroke. Each stroke is saved (on a finished template, only when
+stops editing; the mouse wheel moves through slices. <b>Artefact fill</b> (F) is for a bite that a filling or other artefact took out of
+the tongue: click inside the bite and the tongue fills out there by its shape, within the fill radius of the click (the circle);
+voxels lying between tongue voxels become tongue, each taking the nearest muscle, so it does not grow into air. Each click
+is recorded and ticks the dental artefact box. Z, Cmd+Z or Ctrl+Z undoes a stroke or a fill. Each stroke is saved (on a finished template, only when
 you include it again), and the corrections are then frozen.</p>`,
 };
 const STEPS = [
@@ -103,7 +106,7 @@ const STEPS = [
     info: '<p>Anchors from Shaw et al. 2025 (Computers in Biology and Medicine), used verbatim:</p>' + scaleInfo('mri') },
   { key: 'surface', short: 'Surface', title: 'Correct the surface', template: true,
     what: "These are LATS's automatic fixes, redone here from its unfixed labels. If the whole segmentation sits off, move it first. If a trim takes too much or too little, change its layers; B compares.",
-    info: ['move', 'clip', 'cap', 'trims', 'dark', 'prob', 'thin'].map(k => INFO[k]).join('') },
+    info: ['move', 'cap', 'thin', 'clip', 'trims', 'dark', 'prob'].map(k => INFO[k]).join('') },
   { key: 'smooth', short: 'Smooth', title: 'Follow the dorsum and smooth', template: true,
     what: 'Check that the layers follow the corrected top of the tongue and that the edges are smooth.',
     info: ['follow', 'order', 'smooth', 'genio', 'shave', 'clean', 'mirror'].map(k => INFO[k]).join('') },
@@ -124,7 +127,7 @@ initials and the time) to derivatives/lats-qa, then loads the next session. <b>E
 quality was rated in the template stream.</p>` },
 ];
 
-const state = { root: null, items: [], records: {}, pass: 'template', idx: -1, step: 0, image: null, label: null, raw: null,
+const state = { root: null, items: [], allItems: [], records: {}, pass: 'template', idx: -1, step: 0, image: null, label: null, raw: null,
   corrected: null, ras: null, rawR: null, imageR: null, probR: null, correctedR: null, frozen: false, lats: null, plane: null, settings: { ...GENTLE }, nv: null, overlayUrl: null,
   midlineUrl: null, bg: null, bgUrl: null, scan: 0, labelsHidden: false, allDone: false,
   writes: Promise.resolve(), seen: {}, busy: false, stepping: false, latsFlags: [], edit: { tool: 'nav', stroke: null, undo: [], muscles: [1] } };
@@ -213,16 +216,21 @@ async function openFolder(handle) {
   try { await saving; await state.writes; await openRoot(handle); } finally { state.switching = false; }
 }
 async function openRoot(handle) {
-  state.root = handle; state.items = [];
+  state.root = handle; state.items = []; state.allItems = [];
   $('folderName').textContent = handle.name;
   $('reopenFolder').hidden = true;
   $('rootPath').value = localStorage.getItem('tongueqa_root:' + handle.name) || '';
   await idb('readwrite', s => s.put(handle, 'root')).catch(() => {});
   status('Looking for LATS outputs...');
-  state.items = await Q.discover(list, readJson, sha256, readText);
-  if (!state.items.length) { status('No LATS outputs found under derivatives/lats in this folder. Runs from an older LATS need python -m lats.arrange first.'); return; }
+  state.allItems = await Q.discover(list, readJson, sha256, readText);
+  state.items = Q.inScope(state.allItems, await readText(Q.SCOPE_FILE));
+  if (!state.items.length && state.allItems.length) { status('None of the runs listed in derivatives/lats-qa/qa_scope.txt is in this folder.'); return; }
+  if (!state.items.length) { status('No LATS outputs found in this folder (derivatives/lats, or up to two folders down). Runs from an older LATS need python -m lats.arrange first.'); return; }
   state.records = {};
-  for (const it of state.items) state.records[keyOf(it)] = (await readJson([...it.qaFolder, it.sidecar])) || Q.newRecord(it);
+  for (const it of state.allItems) {
+    const r = state.records[keyOf(it)] = (await readJson([...it.qaFolder, it.sidecar])) || Q.newRecord(it);
+    if (it.pass === 'template' && (r.template_sha256 || r.labels_in_sha256)) await Q.hashTemplate(it, sha256);
+  }
   state.seen = Object.fromEntries(Object.entries(state.records).map(([k, r]) => [k, r.updated]));
   // Items whose inputs LATS has rewritten since go back to the list; a session's scan rating stays.
   const stale = state.items.filter(i => Q.stale(i, state.records[keyOf(i)]));
@@ -340,6 +348,7 @@ function loadItem(i) {
     status(`Loading ${it.id}...`);
     let image, label;
     try {
+      if (it.pass === 'template') await Q.hashTemplate(it, sha256);
       image = await loadNifti(it.image);
       label = await loadNifti(it.labelsIn);
     } catch (e) {
@@ -375,7 +384,7 @@ function loadItem(i) {
         state.frozen = true;
       } catch { r.touched_up = false; }
     }
-    $('notes').value = r.notes || '';
+    $('notes').value = r.notes || ''; $('dental').checked = !!r.dental_artefact;
     $('touchPanel').hidden = !r.touch_pending; $('excludePanel').hidden = true; $('editPanel').hidden = true;
     state.edit = { tool: 'nav', stroke: null, undo: [], muscles: state.edit.muscles }; setTool('nav');
     $('itkCmd').textContent = itkCommand();
@@ -397,7 +406,7 @@ function loadItem(i) {
 }
 
 function loadFailed(it, m) {
-  state.failed = true; state.frozen = false; state.step = steps().length - 1; $('notes').value = rec(it).notes || '';
+  state.failed = true; state.frozen = false; state.step = steps().length - 1; $('notes').value = rec(it).notes || ''; $('dental').checked = !!rec(it).dental_artefact;
   state.latsFlags = []; $('excludeReason').value = rec(it).exclude_reason || 'other (see notes)'; $('flagNote').textContent = ''; $('flagNote').classList.remove('flag');
   renderItemBar(); renderStep();
   $('excludePanel').hidden = false; $('touchPanel').hidden = true; $('editPanel').hidden = true;
@@ -594,7 +603,7 @@ const serial = (f) => { const p = saving.then(f); saving = p.catch(() => {}); re
 
 const itemFields = () => {
   const tmpl = state.pass === 'template', ids = { applied_sha256: tmpl ? null : cur().appliedSha, labels_in_sha256: cur().labelsInSha,
-    template_sha256: tmpl ? cur().templateSha : null, notes: $('notes').value };
+    template_sha256: tmpl ? cur().templateSha : null, notes: $('notes').value, dental_artefact: $('dental').checked };
   if (!state.label) return ids;
   const a = asymmetry();
   return { steps: tmpl ? state.settings : null, options_changed: tmpl ? optionsChanged(state.settings) : null, midline: midlineRecord(),
@@ -689,7 +698,8 @@ async function dropHeld(it) {   // a change to a finished item not included agai
 }
 async function writeTsv() {
   const rows = [];
-  for (const i of state.items) {
+  for (const i of state.allItems) {
+    if (state.records[keyOf(i)].status === 'to do') continue;   // no row; skips thousands of reads on a slow drive
     const d = await readJson([...i.qaFolder, i.sidecar]);
     if (!d) continue;
     if (!held(i)) { state.records[keyOf(i)] = d; state.seen[keyOf(i)] = d.updated; }
@@ -704,10 +714,11 @@ const onDiskOk = (it) => serial(() => unchangedOnDisk(it));
 function missingRating() {
   if (state.pass === 'template') {
     const k = scanTargets().findIndex(x => !rec(x.item).mri_quality);
-    if (k >= 0) { status('Rate every scan first, then include.'); state.scan = k; goStep(0); return true; }
+    if (k >= 0) { const m = 'Rate every scan first, then include.'; status(m); alert(m); state.scan = k; goStep(0); return true; }
   }
   if (rec().seg_quality_final) return false;
-  status('Rate the labels from 1 to 5 first, then include.'); return true;
+  const m = 'Rate the labels from 1 to 5 first, then include.';
+  status(m); alert(m); return true;
 }
 
 async function include() {
@@ -778,6 +789,7 @@ async function confirmExclude() {
   const it = cur();
   try {
     await busy(async () => {
+      if ($('excludeReason').value === 'filling or dental work causing artefact') $('dental').checked = true;
       await finish({ decision: 'exclude', exclude_reason: $('excludeReason').value, labels: null, touch_pending: false, touched_up: false }, 'exclude');
       await (await dirAt(it.qaFolder)).removeEntry(it.labels).catch(() => {});
     });
@@ -809,7 +821,8 @@ function moveCursor(e) {
   const f1 = p && nv.canvasPos2frac([p.x, p.y]), f2 = p && nv.canvasPos2frac([p.x + 10, p.y]);
   if (!p || f1[0] < 0 || f2[0] < 0) { c.style.display = 'none'; return; }
   const a = nv.frac2mm(f1), b = nv.frac2mm(f2), mmPerPx = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) / 10;
-  const d = +$('brush').value * Math.min(...state.label.zooms) / mmPerPx / p.dpr, r = $('nv').getBoundingClientRect();
+  const sizeMm = state.edit.tool === 'fill' ? 2 * +$('fillR').value : +$('brush').value * Math.min(...state.label.zooms);
+  const d = sizeMm / mmPerPx / p.dpr, r = $('nv').getBoundingClientRect();
   Object.assign(c.style, { display: 'block', width: d + 'px', height: d + 'px', left: e.clientX - r.left + 'px', top: e.clientY - r.top + 'px' });
 }
 let redraw = 0;
@@ -850,6 +863,21 @@ async function endStroke() {
   state.edit.undo.push(s);
   if (await afterEdit('edited in the app')) status(`${s.size} voxels changed${rec().status === 'done' ? '; not saved until you include it again' : ' and saved'}. Z or Cmd+Z undoes the stroke.`);
 }
+async function artefactClick(e) {
+  if (touchPending()) return;
+  const p = canvasPoint(e), f = p && state.nv.canvasPos2frac([p.x, p.y]);
+  if (!p || f[0] < 0) return;
+  const mm = state.nv.frac2mm(f, 0, true), { dims, affine } = state.label, [nx, ny, nz] = dims;
+  const ch = artefactFill(state.corrected, dims, affine, [mm[0], mm[1], mm[2]], +$('fillR').value), v = state.nv.volumes[1];
+  if (!ch.length) { status('Nothing to fill here: click inside the bite the artefact took out of the tongue.'); return; }
+  for (const [i, , to] of ch) { const z = i % nz, y = ((i - z) / nz) % ny, x = (i - z - y * nz) / (ny * nz); if (v) v.img[x + nx * (y + ny * z)] = to; }
+  state.nv.updateGLVolume();
+  const s = new Map(ch.map(([i, from]) => [i, from]));
+  s.fill = true; state.edit.undo.push(s);
+  $('dental').checked = true;
+  await edit({ artefact_points: [...(rec().artefact_points || []), [0, 1, 2].map(j => +mm[j].toFixed(1))] }, 'artefact fill');
+  if (await afterEdit('artefact fill')) status(`${ch.length} voxels filled${rec().status === 'done' ? '; not saved until you include it again' : ' and saved'}. Z or Cmd+Z undoes the fill.`);
+}
 async function keepLargest() {
   if (!state.label || state.busy || !needRater()) return;
   if (busyN) { status('Still working; press Keep largest piece again when the spinner stops.'); return; }
@@ -867,6 +895,7 @@ async function undoStroke() {
   const s = state.edit.undo.pop();
   if (!s) { status('Nothing to undo.'); return; }
   for (const [i, from] of s) state.corrected[i] = from;
+  if (s.fill) await edit({ artefact_points: (rec().artefact_points || []).slice(0, -1) }, 'artefact fill undone');
   if (await afterEdit('edit undone')) status(`Stroke undone (${s.size} voxels).`);
 }
 ['mousedown', 'mousemove', 'mouseup'].forEach(type => $('nv').addEventListener(type, (e) => {
@@ -874,7 +903,8 @@ async function undoStroke() {
   if (type === 'mousemove') { moveCursor(e); state.hoverAxis = state.label ? (canvasPoint(e) || {}).axis : undefined; }
   if (!editing()) return;
   e.stopPropagation(); e.preventDefault();
-  if (type === 'mousedown' && e.button === 0) {
+  if (type === 'mousedown' && e.button === 0 && state.edit.tool === 'fill') artefactClick(e);
+  else if (type === 'mousedown' && e.button === 0) {
     state.edit.stroke = new Map();
     state.edit.ref = ['erode', 'dilate'].includes(state.edit.tool) ? state.corrected.slice() : null;
     stroke(e);
@@ -919,6 +949,7 @@ $('editHere').addEventListener('click', () => {
 });
 document.querySelectorAll('#editPanel [data-tool]').forEach(b => b.addEventListener('click', () => setTool(b.dataset.tool)));
 $('brush').addEventListener('input', () => { $('brushV').textContent = $('brush').value; });
+$('fillR').addEventListener('input', () => { $('fillRV').textContent = $('fillR').value; });
 $('editUndo').addEventListener('click', undoStroke);
 $('keepLargest').addEventListener('click', keepLargest);
 $('muscles').addEventListener('click', (e) => { const b = e.target.closest('[data-k]'); if (b) pickMuscle(+b.dataset.k); });
@@ -1020,6 +1051,7 @@ $('showMidline').addEventListener('change', () => midlineLive());
 $('opacity').addEventListener('input', setOpacity);
 $('toggleSeg').addEventListener('click', () => { toggleSeg(); $('toggleSeg').blur(); });
 $('notes').addEventListener('change', () => state.label && edit({}, 'notes'));
+$('dental').addEventListener('change', () => state.label && edit({}, $('dental').checked ? 'dental artefact noted' : 'dental artefact cleared'));
 document.querySelectorAll('.toExclude').forEach(b => b.addEventListener('click', async () => {
   $('excludeReason').value = 'MRI unusable'; await goStep(steps().length - 1); $('excludePanel').hidden = false; $('touchPanel').hidden = true; }));
 $('include').addEventListener('click', include);
@@ -1044,7 +1076,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'h') toggleSeg();
   else if (k === 's' && sk === 'decide' && $('excludePanel').hidden) include();
   else if (k === 'e' && sk === 'decide' && state.pass === 'template') $('editHere').click();
-  else if (editOpen && 'npx'.includes(k)) setTool({ n: 'nav', p: 'paint', x: 'erase' }[k]);
+  else if (editOpen && 'npxf'.includes(k)) setTool({ n: 'nav', p: 'paint', x: 'erase', f: 'fill' }[k]);
   else if (undoable && k === 'z') undoStroke();
   else if ((k === '+' || k === '=' || k === '-') && state.hoverAxis !== undefined) moveSlice(state.hoverAxis, k === '-' ? -1 : 1);
   else if (k === '[') goItem(() => loadItem(state.idx - 1));

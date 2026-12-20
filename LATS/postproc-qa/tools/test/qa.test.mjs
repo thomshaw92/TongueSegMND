@@ -122,9 +122,53 @@ test('records, tsv and resume', async () => {
 test('a template is reopened when LATS rewrites its image or starting labels', async () => {
   const hashed = async (p) => (['sub-01_template.nii.gz', 'sst_seg_refined.nii.gz'].includes(p.at(-1)) ? `H:${p.at(-1)}` : sha(p));
   const t = (await Q.discover(list, readJson, hashed))[0];
+  assert.deepStrictEqual([t.templateSha, t.labelsInSha], [undefined, undefined], 'discover reads no template image');
+  await Q.hashTemplate(t, hashed);
   assert.deepStrictEqual([t.templateSha, t.labelsInSha], ['H:sub-01_template.nii.gz', 'H:sst_seg_refined.nii.gz'], 'the files re-apply hashes');
   const r = { status: 'done', template_sha256: t.templateSha, labels_in_sha256: t.labelsInSha };
   assert.deepStrictEqual([Q.stale(t, r), Q.stale(t, { status: 'done' })], [false, false], 'records without hashes stay done');
   assert.ok(Q.stale(t, { ...r, template_sha256: 'old' }) && Q.stale(t, { ...r, status: 'in progress', labels_in_sha256: 'old' }));
   assert.ok(!Q.stale({ ...t, templateSha: null, labelsInSha: null }, r), 'a file that could not be read is not a change');
+});
+
+test('runs found two folders down, images found by the longest tail of the recorded path', async () => {
+  const P = 'archive/runs/longitudinal/sub-01', F = { ...runs };
+  F[`${P}/details/lats_run.json`] = { timepoints: [
+    { index: 0, image: '/cluster/u/scans/A_1/raw.nii.gz' }, { index: 1, image: '/cluster/u/scans/A_2/raw.nii.gz' }] };
+  F[`${P}/sub-01_flags.json`] = runs[`${L}/sub-01_flags.json`];
+  const t = { '': ['scans/', 'A_1/', 'archive/', 'sub-01/'], scans: ['A_1/', 'A_2/'], archive: ['runs/'], 'sub-01': ['ses-2/'],
+    'archive/runs': ['longitudinal/'], 'archive/runs/longitudinal': ['sub-01/'], [P]: tree[L],
+    [`${P}/details/sst`]: tree[`${L}/details/sst`], 'scans/A_1': ['raw.nii.gz'], 'A_1': ['raw.nii.gz'],
+    'sub-01/ses-2/anat': ['sub-01_ses-2_T1w.nii.gz'], 'scans/A_2': ['raw.nii.gz'] };
+  const lst = async (p) => (t[p.join('/')] || []).map(n => ({ name: n.replace(/\/$/, ''), kind: n.endsWith('/') ? 'directory' : 'file' }));
+  const given = '/b/sub-01_ses-01_T1w.nii.gz\n/b/sub-01_ses-2_T1w.nii.gz\n';
+  const items = await Q.discover(lst, async (p) => F[p.join('/')] || null, sha, async (p) => (p.at(-1) === 'inputs.txt' ? given : null));
+  assert.deepStrictEqual(items.map(i => `${i.pass}:${i.id}`), ['template:sub-01', 'session:sub-01_ses-01', 'session:sub-01_ses-2']);
+  assert.deepStrictEqual(items[0].image, [...P.split('/'), 'sub-01_template.nii.gz']);
+  assert.deepStrictEqual(items[1].image, ['scans', 'A_1', 'raw.nii.gz'], 'longest existing tail, not A_1/raw.nii.gz');
+  assert.deepStrictEqual(items[2].image, ['sub-01', 'ses-2', 'anat', 'sub-01_ses-2_T1w.nii.gz'], 'a BIDS image comes first');
+  assert.deepStrictEqual(items[0].qaFolder, ['derivatives', 'lats-qa', 'sub-01', 'anat'], 'QA output stays in derivatives/lats-qa');
+  const none = await Q.discover(lst, async (p) => ({ ...F, [`${P}/details/lats_run.json`]: { timepoints: [{ index: 0, image: '/gone/x.nii.gz' }] } })[p.join('/')] || null, sha,
+    async (p) => (p.at(-1) === 'inputs.txt' ? given : null));
+  assert.deepStrictEqual(none[1].image, ['sub-01', 'ses-01', 'anat', 'sub-01_ses-01_T1w.nii.gz'], 'no image anywhere: the BIDS path, as before');
+});
+
+test('an optional scope list keeps only the listed runs and their sessions', async () => {
+  const items = await Q.discover(list, readJson, sha);
+  assert.strictEqual(Q.inScope(items, null), items, 'no list: every run');
+  assert.deepStrictEqual(Q.inScope(items, 'sub-03_ses-01\r\n\n').map(i => `${i.pass}:${i.id}`), ['template:sub-03_ses-01', 'session:sub-03_ses-01_single']);
+  assert.deepStrictEqual(Q.inScope(items, ' sub-01 \nsub-99\n').map(i => i.id), ['sub-01', 'sub-01_ses-01', 'sub-01_ses-2']);
+  assert.deepStrictEqual(Q.inScope(items, 'sub-01_ses-01\n'), [], 'session ids are not run names');
+  assert.deepStrictEqual(Q.SCOPE_FILE, ['derivatives', 'lats-qa', 'qa_scope.txt']);
+});
+
+test('dental artefact: a record field, a qa.tsv column, a checkbox and an exclusion reason', async () => {
+  const items = await Q.discover(list, readJson, sha);
+  const r = Q.newRecord(items[0]);
+  assert.strictEqual(r.dental_artefact, false);
+  const head = Q.toTsv([{ ...r, dental_artefact: true }]).split('\n');
+  const col = head[0].split('\t').indexOf('dental_artefact');
+  assert.ok(col > 0 && head[1].split('\t')[col] === 'true');
+  const html = readFileSync(new URL('../../web/index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('id="dental"') && html.includes('<option>filling or dental work causing artefact</option>'));
 });

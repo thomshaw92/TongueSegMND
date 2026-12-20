@@ -52,13 +52,13 @@ test('tissueBand', () => {
 });
 test('thinSuplong', () => eqInt(P.thinSuplong(L, dims, zooms, 0.88), load('thin'), 'thin'));
 test('suplongInferiorClip', () => eqInt(P.suplongInferiorClip(L, dims), load('inferior_clip'), 'inferior_clip'));
-test('slCap fills gaps and holes in the superior longitudinal cap, not its edge', () => {
+test('slCap fills gaps and holes in the superior longitudinal cap and covers its edge', () => {
   const g = load('cap_label'), C = Int32Array.from(g.data), out = P.slCap(C, g.dims);
   eqInt(out, load('sl_cap'), 'sl_cap');
   const [, ny, nz] = g.dims, at = (x, y, z) => out[(x * ny + y) * nz + z];
   assert.strictEqual(at(10, 11, 16), 2, 'gap filled');
   assert.strictEqual(at(8, 16, 16), 2, 'hole filled');
-  assert.strictEqual(at(3, 10, 16), 1, 'edge row left as vertical');
+  assert.deepStrictEqual([at(3, 10, 13), at(3, 10, 14), at(3, 10, 16)], [1, 2, 2], 'edge row capped at the median thickness');
   assert.deepStrictEqual([at(10, 11, 13), at(10, 11, 14)], [1, 2], 'gap filled at the median cap thickness, not the thickest');
 });
 test('surfaceTrim', () => {

@@ -132,7 +132,7 @@ def tissue_band(image, labels, k=1.5):
     return med - k * mad, med + k * mad
 
 
-def thin_suplong(labels, zooms, keep_frac=0.88):
+def thin_suplong(labels, zooms, keep_frac=0.8):
     """Keep the outer ``keep_frac`` of sup-long by depth; reassign the rest to the nearest label."""
     out = labels.copy()
     depth = edt(out > 0, zooms)
@@ -158,37 +158,8 @@ def suplong_inferior_clip(labels):
     return fill_nearest(out, below, ban=SUPLONG)
 
 
-def _close2d(m, r):
-    p = np.pad(m, r, constant_values=False)
-    d = np.zeros_like(m)
-    for i in range(2 * r + 1):
-        for j in range(2 * r + 1):
-            d |= p[i:i + m.shape[0], j:j + m.shape[1]]
-    p = np.pad(d, r, constant_values=True)
-    e = np.ones_like(m)
-    for i in range(2 * r + 1):
-        for j in range(2 * r + 1):
-            e &= p[i:i + m.shape[0], j:j + m.shape[1]]
-    return e
-
-
-def _fill_holes2d(m):
-    from collections import deque
-    nx, ny = m.shape
-    outside = np.zeros_like(m)
-    q = deque((x, y) for x in range(nx) for y in range(ny) if (x in (0, nx - 1) or y in (0, ny - 1)) and not m[x, y])
-    for x, y in q:
-        outside[x, y] = True
-    while q:
-        x, y = q.popleft()
-        for a, b in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
-            if 0 <= a < nx and 0 <= b < ny and not m[a, b] and not outside[a, b]:
-                outside[a, b] = True; q.append((a, b))
-    return ~outside
-
-
-def sl_cap(labels, r=3):
-    """Superior longitudinal as a continuous dorsal cap: where vertical tops a column inside the cap's footprint, its top voxels become superior longitudinal at the cap's median thickness."""
+def sl_cap(labels):
+    """Superior longitudinal as a cap over the whole dorsum: wherever vertical tops a column, out to the tongue's edges, its top voxels become superior longitudinal at the cap's median thickness."""
     nz = labels.shape[2]
     fg = labels > 0
     has = fg.any(axis=2)
@@ -205,8 +176,7 @@ def sl_cap(labels, r=3):
             n += 1; z -= 1
         runs.append(n)
     t = sorted(runs)[(len(runs) - 1) // 2]
-    foot = _close2d(cap, r) | _fill_holes2d(cap)
-    for x, y in zip(*np.nonzero(foot & (tl == VERTICAL))):
+    for x, y in zip(*np.nonzero(tl == VERTICAL)):
         for z in range(max(top[x, y] - t + 1, 0), top[x, y] + 1):
             if out[x, y, z] == VERTICAL:
                 out[x, y, z] = SUPLONG
@@ -432,12 +402,12 @@ def run_pipeline(labels, image, zooms, steps, tongue_prob=None, mirror=None):
     if (any(mm) or any(deg)) and (labels > 0).any():
         labels, tongue_prob = move_volumes([labels, tongue_prob], zooms, move_rotation(deg), mm, tongue_centre(labels, zooms))
     out = labels.copy()
-    if steps.get("thin"):
-        out = thin_suplong(out, zooms, steps.get("keep_frac", 0.88))
-    if steps.get("inferior_clip"):
-        out = suplong_inferior_clip(out)
     if steps.get("sl_cap"):
         out = sl_cap(out)
+    if steps.get("thin"):
+        out = thin_suplong(out, zooms, steps.get("keep_frac", 0.8))
+    if steps.get("inferior_clip"):
+        out = suplong_inferior_clip(out)
     pre, k = out.copy(), steps.get("trim_sd", 2.0)
     if steps.get("sl_trim"):
         out = surface_trim(out, image, *muscle_band(image, out, SUPLONG, k), iters=steps["sl_trim"], which=(SUPLONG,))

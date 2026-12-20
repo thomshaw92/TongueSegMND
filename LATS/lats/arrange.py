@@ -118,6 +118,12 @@ def unpack(out: Path) -> None:
     z.unlink()
 
 
+def _replace_text(path: Path, text: str) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
+
+
 def _with_session(src: Path, dst: Path, ses: list[str]) -> None:
     rows = list(csv.DictReader(open(src))) if src.is_file() else []
     if not rows:
@@ -156,9 +162,9 @@ def arrange(out: Path, zip_work: bool = True) -> None:
     rows = list(csv.DictReader(open(stats_dir(out) / "sessions.csv")))
     flags["flags"] = [f for f in flags.get("flags", []) if not f.startswith("position_")] + position_flags(rows)
     flags["limits"] = {**flags.get("limits", {}), **POSITION_LIMITS}
-    flags_path(out).write_text(json.dumps(flags, indent=2) + "\n")
+    _replace_text(flags_path(out), json.dumps(flags, indent=2) + "\n")
     flags["session_names"] = {f"tp{i:02d}": s for i, s in enumerate(ses)}
-    (out / f"{prefix}_flags.json").write_text(json.dumps(flags, indent=2) + "\n")
+    _replace_text(out / f"{prefix}_flags.json", json.dumps(flags, indent=2) + "\n")
 
 
 def main(argv: list[str] | None = None) -> int:

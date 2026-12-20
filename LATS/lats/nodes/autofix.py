@@ -54,7 +54,8 @@ def clip_suplong(lab):
 
 
 def sl_cap(lab):
-    """Makes superior longitudinal a continuous cap over the dorsum, at its median thickness."""
+    """Makes superior longitudinal a cap over the whole dorsum, at its median thickness: wherever vertical is the top
+    label of a column, out to the tongue's edges, its top voxels become superior longitudinal."""
     fg = lab > 0
     top = lab.shape[2] - 1 - np.argmax(fg[:, :, ::-1], axis=2)
     tl = np.where(fg.any(2), np.take_along_axis(lab, top[..., None], 2)[..., 0], 0)
@@ -64,13 +65,23 @@ def sl_cap(lab):
     other = (lab != SUPLONG) & (np.arange(lab.shape[2]) <= top[..., None])
     below = np.where(other.any(2), lab.shape[2] - 1 - np.argmax(other[:, :, ::-1], axis=2), -1)
     t = int(statistics.median_low((top - below)[cap]))
-    sq = np.ones((7, 7), bool)
-    foot = ndi.binary_erosion(ndi.binary_dilation(cap, sq), sq, border_value=1) | ndi.binary_fill_holes(cap)
     out = lab.copy()
-    for x, y in zip(*np.nonzero(foot & (tl == VERTICAL))):
+    for x, y in zip(*np.nonzero(tl == VERTICAL)):
         col = out[x, y, max(top[x, y] - t + 1, 0):top[x, y] + 1]
         col[col == VERTICAL] = SUPLONG
     return out
+
+
+def thin_suplong(lab, zooms, keep=0.8):
+    """Keeps the outer ``keep`` share of superior longitudinal by depth below the tongue surface; deeper voxels go to
+    the nearest other muscle."""
+    sl = lab == SUPLONG
+    if not sl.any():
+        return lab
+    depth = ndi.distance_transform_edt(lab > 0, sampling=zooms).astype(np.float32)
+    deep = sl & (depth > np.quantile(depth[sl], keep))
+    out = fill(lab, deep, ban=SUPLONG)
+    return fill(out, deep & (out == 0))
 
 
 def band(image, mask, k=2.0):
@@ -196,8 +207,9 @@ def autofix(lab, image, zooms, sl_layers=2, il_layers=3, k=2.0, tongue_prob=None
         changed[name] = int((new != old).sum())
         return new
 
-    out = step("clip", clip_suplong(lab), lab)
-    out = step("cap", sl_cap(out), out)
+    out = step("cap", sl_cap(lab), lab)
+    out = step("thin", thin_suplong(out, zooms), out)
+    out = step("clip", clip_suplong(out), out)
     out = step("trim", follow_dorsum(out, trim(out, image, SUPLONG, *band(image, out == SUPLONG, k), sl_layers)), out)
     out = step("trim_il", trim(out, image, INFLONG, *band(image, out == INFLONG, k), il_layers), out)
     out = step("order", order_inflong(out), out)

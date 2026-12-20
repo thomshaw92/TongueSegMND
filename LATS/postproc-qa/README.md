@@ -10,7 +10,9 @@ npm run serve
 ```
 
 Then open http://localhost:8000, enter your initials and open a BIDS folder whose `derivatives/lats`
-holds LATS outputs. The app has two streams, done in order.
+holds LATS outputs, or a folder with LATS runs up to two folders down, where each session's scan is found by the path LATS
+recorded for it. If `derivatives/lats-qa/qa_scope.txt` exists in that folder (one run folder name per line), only
+those runs are shown. The app has two streams, done in order.
 
 1. **Templates**, one per run, in five steps:
    1. rate the template and each session's scan, with no labels shown;

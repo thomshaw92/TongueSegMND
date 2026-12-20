@@ -112,6 +112,24 @@ run's outputs.
 everything at the top level, into this layout, measuring the session metrics if the run has none (the sessions' images
 must be readable at the paths in `details/lats_run.json` for the image quality columns).
 
+## Fixing labels from another segmentation
+
+`autofix` also runs on its own, on one image and its labels on the same grid, labelled 1 vertical, 2 superior
+longitudinal, 3 inferior longitudinal and 4 genioglossus:
+
+```bash
+python -c "from lats.nodes.autofix import _autofix; _autofix('labels.nii.gz', 'T1w.nii.gz', 'out')"
+```
+
+or in the container, from the folder holding both images:
+
+```bash
+docker run --rm --platform linux/amd64 -v "$PWD":/data --entrypoint python lats-tongue:amd64 -c "from lats.nodes.autofix import _autofix; _autofix('/data/labels.nii.gz', '/data/T1w.nii.gz', '/data/out')"
+```
+
+`out/sst_seg_autofix.nii.gz` holds the fixed labels and `out/autofix.json` the voxels each step changed. The steps
+were tuned on 1 mm isotropic tongue crops. The probability cut is off, as it needs the segmenter's probabilities.
+
 ## Tests
 
 Run `pip install -e ".[dev]"`, then `pytest`. Tests that need ANTs skip without it; `LATS_REQUIRE_ANTS=1` makes them fail instead (it also

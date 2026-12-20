@@ -1,5 +1,33 @@
 export const QA_DIR = ['derivatives', 'lats-qa'];
 export const LATS_DIR = ['derivatives', 'lats'];
+// Optional list of run folder names, one per line; when present only those runs (and their sessions) are shown.
+export const SCOPE_FILE = [...QA_DIR, 'qa_scope.txt'];
+const KINDS = ['longitudinal', 'cross-sectional'];
+
+// The folder holding the longitudinal/ and cross-sectional/ run folders: derivatives/lats, else the first found up to two
+// folders down, looking first in folders with fewer entries.
+export async function runsDir(list) {
+  const holds = (entries) => entries.some(e => e.kind === 'directory' && KINDS.includes(e.name));
+  if (holds(await list(LATS_DIR))) return LATS_DIR;
+  const level1 = [];
+  for (const d of (await list([])).filter(e => e.kind === 'directory' && !e.name.startsWith('.'))) {
+    const entries = await list([d.name]);
+    if (holds(entries)) return [d.name];
+    level1.push([d.name, entries]);
+  }
+  level1.sort((a, b) => a[1].length - b[1].length);
+  for (const [name, entries] of level1) {
+    for (const e of entries) if (e.kind === 'directory' && !e.name.startsWith('.') && holds(await list([name, e.name]))) return [name, e.name];
+  }
+  return LATS_DIR;
+}
+
+export function inScope(items, text) {
+  if (text === null || text === undefined) return items;
+  const names = new Set(text.split(/\r?\n/).map(s => s.trim()).filter(Boolean));
+  const keep = new Set(items.filter(i => i.pass === 'template' && names.has(i.id)).flatMap(t => [t, ...t.sessions]));
+  return items.filter(i => keep.has(i));
+}
 
 export const SCALES = {
   mri: {
@@ -18,7 +46,7 @@ export const SCALES = {
   },
 };
 
-export const TSV_COLUMNS = ['pass', 'item', 'sub', 'ses', 'status', 'decision', 'exclude_reason',
+export const TSV_COLUMNS = ['pass', 'item', 'sub', 'ses', 'status', 'decision', 'exclude_reason', 'dental_artefact',
   'mri_quality', 'mri_disposition', 'seg_quality_final', 'seg_disposition', 'options_changed',
   'touched_up', 'asymmetry_pct', 'midline_mode', 'midline_shift_mm', 'midline_yaw_deg', 'midline_roll_deg',
   'cap_coverage_pct', 'il_side_ratio', 'gg_offset_mm', 'shape_flags',
@@ -48,10 +76,18 @@ export function sesOf(imageName) {
 
 // sha256(parts) gives a file's hex digest, or null if it is missing; readText(parts) a file's text, or null.
 export async function discover(list, readJson, sha256, readText = async () => null) {
-  const items = [];
-  for (const kind of ['longitudinal', 'cross-sectional']) {
-    for (const run of (await list([...LATS_DIR, kind])).filter(e => e.kind === 'directory' && e.name.startsWith('sub-')).map(e => e.name).sort()) {
-      const base = [...LATS_DIR, kind, run], det = [...base, 'details'];
+  const items = [], dir = await runsDir(list);
+  const exists = async (parts) => (await list(parts.slice(0, -1))).some(e => e.kind === 'file' && e.name === parts.at(-1));
+  // A session's image: BIDS under the folder, else the longest tail of the path LATS recorded that exists under it.
+  const findImage = async (bids, recorded) => {
+    if (await exists(bids)) return bids;
+    const p = String(recorded || '').split('/').filter(Boolean);
+    for (let i = 0; i < p.length - 1; i++) if (await exists(p.slice(i))) return p.slice(i);
+    return bids;
+  };
+  for (const kind of KINDS) {
+    for (const run of (await list([...dir, kind])).filter(e => e.kind === 'directory' && e.name.startsWith('sub-')).map(e => e.name).sort()) {
+      const base = [...dir, kind, run], det = [...base, 'details'];
       const top = (await list(base)).map(e => e.name);
       const sst = (await list([...det, 'sst'])).map(e => e.name);
       const seg = ['sst_seg_refined.nii.gz', 'sst_seg.nii.gz'].find(n => sst.includes(n));
@@ -69,7 +105,6 @@ export async function discover(list, readJson, sha256, readText = async () => nu
         labelsIn: [...det, 'sst', seg],
         midline: pre.includes('midline.json') ? [...det, 'pre_qa', 'midline.json'] : sst.includes('midline.json') ? [...det, 'sst', 'midline.json'] : null,
         qaFolder, labels, sidecar: sidecarName(labels), sessions: [] };
-      template.templateSha = await sha256(template.image); template.labelsInSha = await sha256(template.labelsIn);
       items.push(template);
       const runInfo = await readJson([...det, 'lats_run.json']);
       const sessionNames = ((flags && await readJson(flags)) || {}).session_names || {};
@@ -88,7 +123,8 @@ export async function discover(list, readJson, sha256, readText = async () => nu
         const single = kind === 'cross-sectional';
         const sLabels = labelsName(imageName, single ? 'qasingle' : 'qa');
         const labelsIn = [...base, labelsFile];
-        const session = { pass: 'session', id: `${sub}_${tses}${single ? '_single' : ''}`, sub, ses: tses, tp: tp.index, image: [sub, tses, 'anat', imageName],
+        const image = await findImage([sub, tses, 'anat', imageName], tp.image);
+        const session = { pass: 'session', id: `${sub}_${tses}${single ? '_single' : ''}`, sub, ses: tses, tp: tp.index, image,
           labelsIn, midline: null, flags, qaFolder: [...QA_DIR, sub, tses, 'anat'], labels: sLabels, sidecar: sidecarName(sLabels),
           applied, appliedSha, labelsInSha: applied ? await sha256(labelsIn) : null };
         items.push(session);
@@ -99,9 +135,16 @@ export async function discover(list, readJson, sha256, readText = async () => nu
   return items;
 }
 
+// A template's hashes are read when needed (each template image is megabytes): when it is opened, or at the start for
+// runs already rated. Undefined means not read yet; null means the file could not be read.
+export async function hashTemplate(t, sha256) {
+  if (t.templateSha === undefined) [t.templateSha, t.labelsInSha] = [await sha256(t.image), await sha256(t.labelsIn)];
+  return t;
+}
+
 export function newRecord(item) {
   return { pass: item.pass, item: item.id, sub: item.sub, ses: item.ses, image: item.image.join('/'),
-    labels_in: item.labelsIn.join('/'), status: 'to do', decision: null, exclude_reason: null,
+    labels_in: item.labelsIn.join('/'), status: 'to do', decision: null, exclude_reason: null, dental_artefact: false,
     mri_quality: null, seg_quality_final: null, options_changed: null, touched_up: false,
     steps: null, midline: null, asymmetry_pct: null, labels: null, applied_sha256: null, labels_in_sha256: null, template_sha256: null,
     notes: '', rater: null, updated: null, history: [] };

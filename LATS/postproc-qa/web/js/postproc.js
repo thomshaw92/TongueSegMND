@@ -87,7 +87,7 @@ function dtAxis(f, dims, axis, sp2) {
   }
 }
 
-function fillNearest(labels, holes, dims, ban = -1, background = false) {
+export function fillNearest(labels, holes, dims, ban = -1, background = false) {
   const [nx, ny, nz] = dims, sx = ny * nz, sy = nz;
   const out = Int32Array.from(labels);
   const todo = Uint8Array.from(holes);
@@ -127,7 +127,7 @@ export function tissueBand(image, labels, k = 1.5) {
   return [med - k * mad, med + k * mad];
 }
 
-export function thinSuplong(labels, dims, zooms, keepFrac = 0.88) {
+export function thinSuplong(labels, dims, zooms, keepFrac = 0.8) {
   const out = Int32Array.from(labels);
   const fg = new Uint8Array(out.length);
   for (let i = 0; i < out.length; i++) fg[i] = out[i] > 0 ? 1 : 0;
@@ -152,38 +152,9 @@ export function suplongInferiorClip(labels, dims) {
   return fillNearest(out, below, dims, SUPLONG);
 }
 
-function close2d(m, nx, ny, r) {
-  const d = new Uint8Array(nx * ny), e = new Uint8Array(nx * ny);
-  for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++) {
-    let v = 0;
-    for (let a = Math.max(0, x - r); a <= Math.min(nx - 1, x + r) && !v; a++)
-      for (let b = Math.max(0, y - r); b <= Math.min(ny - 1, y + r); b++) if (m[a * ny + b]) { v = 1; break; }
-    d[x * ny + y] = v;
-  }
-  for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++) {
-    let v = 1;
-    for (let a = Math.max(0, x - r); a <= Math.min(nx - 1, x + r) && v; a++)
-      for (let b = Math.max(0, y - r); b <= Math.min(ny - 1, y + r); b++) if (!d[a * ny + b]) { v = 0; break; }
-    e[x * ny + y] = v;
-  }
-  return e;
-}
-
-function fillHoles2d(m, nx, ny) {
-  const outside = new Uint8Array(nx * ny), q = [];
-  for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++)
-    if ((x === 0 || x === nx - 1 || y === 0 || y === ny - 1) && !m[x * ny + y]) { outside[x * ny + y] = 1; q.push(x * ny + y); }
-  for (let h = 0; h < q.length; h++) {
-    const x = Math.floor(q[h] / ny), y = q[h] % ny;
-    for (const [a, b] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) {
-      const k = a * ny + b;
-      if (a >= 0 && a < nx && b >= 0 && b < ny && !m[k] && !outside[k]) { outside[k] = 1; q.push(k); }
-    }
-  }
-  return Uint8Array.from(outside, v => 1 - v);
-}
-
-export function slCap(labels, dims, r = 3) {
+// Superior longitudinal as a cap over the whole dorsum: wherever vertical tops a column, out to the edges, its top voxels
+// become superior longitudinal at the cap's median thickness.
+export function slCap(labels, dims) {
   const [nx, ny, nz] = dims, out = Int32Array.from(labels);
   const top = new Int32Array(nx * ny).fill(-1), tl = new Int32Array(nx * ny), cap = new Uint8Array(nx * ny);
   for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++) {
@@ -201,9 +172,8 @@ export function slCap(labels, dims, r = 3) {
   if (!runs.length) return out;
   runs.sort((a, b) => a - b);
   const t = runs[Math.floor((runs.length - 1) / 2)];
-  const closed = close2d(cap, nx, ny, r), filled = fillHoles2d(cap, nx, ny);
   for (let c = 0; c < nx * ny; c++) {
-    if (!(closed[c] || filled[c]) || tl[c] !== VERTICAL) continue;
+    if (tl[c] !== VERTICAL) continue;
     for (let z = Math.max(top[c] - t + 1, 0); z <= top[c]; z++) if (out[c * nz + z] === VERTICAL) out[c * nz + z] = SUPLONG;
   }
   return out;
@@ -464,9 +434,9 @@ export function runPipeline(labels, image, dims, zooms, steps, tongueProb = null
     [labels, tongueProb] = moveVolumes([labels, tongueProb], dims, zooms, moveRotation(deg), mm, tongueCentre(labels, dims, zooms));
   }
   let out = Int32Array.from(labels);
-  if (steps.thin) out = thinSuplong(out, dims, zooms, steps.keepFrac ?? 0.88);
-  if (steps.inferiorClip) out = suplongInferiorClip(out, dims);
   if (steps.slCap) out = slCap(out, dims);
+  if (steps.thin) out = thinSuplong(out, dims, zooms, steps.keepFrac ?? 0.8);
+  if (steps.inferiorClip) out = suplongInferiorClip(out, dims);
   const pre = Int32Array.from(out), k = steps.trimSd ?? 2;
   if (steps.slTrim) out = surfaceTrim(out, image, dims, ...muscleBand(image, out, dims, SUPLONG, k), steps.slTrim, [SUPLONG]);
   if (steps.followDorsum) out = followDorsum(pre, out, dims);
