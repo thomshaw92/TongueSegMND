@@ -65,7 +65,7 @@
         <div class="row"><button id="mvReset">Reset move</button></div>
         <div class="ctlrow"><label class="ctl"><input type="checkbox" id="slCap"> Keep superior longitudinal as a cap over the whole dorsum</label><button class="info small" data-info="cap">i</button></div>
         <div class="ctlrow"><label class="ctl"><input type="checkbox" id="thin"> Thin superior longitudinal</label><button class="info small" data-info="thin">i</button></div>
-        <div class="sub-ctrl">keep <input type="range" id="keepFrac" min="0.6" max="1" step="0.01" value="0.8"> <span id="keepFracV">0.8</span></div>
+        <div class="sub-ctrl">keep <input type="range" id="keepFrac" min="0.5" max="1" step="0.01" value="0.9"> <span id="keepFracV">0.9</span></div>
         <div class="ctlrow"><label class="ctl"><input type="checkbox" id="inferiorClip"> Clip superior longitudinal below vertical</label><button class="info small" data-info="clip">i</button></div>
         <div class="sub-ctrl">trim superior longitudinal, layers <input type="range" id="slTrim" min="0" max="6" step="1" value="2"> <span id="slTrimV">2</span><button class="info small" data-info="trims">i</button></div>
         <div class="sub-ctrl">trim inferior longitudinal, layers <input type="range" id="ilTrim" min="0" max="6" step="1" value="3"> <span id="ilTrimV">3</span></div>
@@ -76,13 +76,19 @@
 
       <div class="stepbody" data-step="smooth">
         <div class="ctlrow"><label class="ctl"><input type="checkbox" id="followDorsum"> Follow the dorsum</label><button class="info small" data-info="follow">i</button></div>
-        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="order"> No inferior longitudinal above superior longitudinal</label><button class="info small" data-info="order">i</button></div>
+        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="order"> Inferior longitudinal kept low</label><button class="info small" data-info="order">i</button></div>
         <div class="ctlrow"><label class="ctl"><input type="checkbox" id="genio"> Genioglossus rules (not at the side or top, not far forward)</label><button class="info small" data-info="genio">i</button></div>
         <div class="ctlrow"><label class="ctl"><input type="checkbox" id="shave"> Shave side (outer voxel of vertical and superior longitudinal)</label><button class="info small" data-info="shave">i</button></div>
         <div class="ctlrow"><label class="ctl"><input type="checkbox" id="clean"> Clean (drop specks, keep one tongue)</label><button class="info small" data-info="clean">i</button></div>
         <div class="ctlrow"><label class="ctl"><input type="checkbox" id="mirror"> Mirror cut (vertical with no mirror partner; one-sided errors only)</label><button class="info small" data-info="mirror">i</button></div>
         <div class="ctlrow"><label class="ctl"><input type="checkbox" id="smooth"> Smooth</label><button class="info small" data-info="smooth">i</button></div>
-        <div class="sub-ctrl">sigma, mm <input type="range" id="sigma" min="0.5" max="2" step="0.25" value="1"> <span id="sigmaV">1</span></div>
+        <div class="sub-ctrl">sigma, mm <input type="range" id="sigma" min="0.5" max="3" step="0.25" value="2"> <span id="sigmaV">2</span></div>
+        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="slLayer"> Even superior longitudinal layer under the dorsum</label><button class="info small" data-info="layer">i</button></div>
+        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="muscleSmooth"> Smooth the boundaries between muscles</label><button class="info small" data-info="muscleSmooth">i</button></div>
+        <div class="sub-ctrl">sigma, mm <input type="range" id="muscleSigma" min="0.5" max="2" step="0.25" value="1"> <span id="muscleSigmaV">1</span></div>
+        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="genioGap"> Genioglossus only under vertical (4 mm from superior longitudinal)</label><button class="info small" data-info="genioGap">i</button></div>
+        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="unhook"> Vertical not hooked under genioglossus</label><button class="info small" data-info="unhook">i</button></div>
+        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="onePiece"> Each muscle in one piece</label><button class="info small" data-info="onePiece">i</button></div>
       </div>
 
       <div class="stepbody" data-step="midline">

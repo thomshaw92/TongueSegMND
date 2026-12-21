@@ -26,19 +26,34 @@ under the dataset's own IDs. They remain CC0; the code licence does not cover th
    and `<run>_flags.json` records how much tongue the atlas step removed and added against the network with the fixes.
    `autofix` then corrects the SST labels:
    - bias-corrects the SST within the tongue (N4);
-   - clips superior longitudinal below vertical, and keeps superior longitudinal as a continuous cap over the dorsum;
-   - trims superior and inferior longitudinal surface voxels outside each muscle's own intensity band
-     (`--sl-trim-layers`, `--il-trim-layers`, `--trim-sd`);
-   - moves inferior longitudinal that lies above superior longitudinal;
+   - makes superior longitudinal a cap over the whole dorsum (wherever vertical or genioglossus tops a column), keeps
+     its outer 90% by depth, and moves any superior longitudinal lying underneath vertical to the muscles around it;
+   - trims superior and inferior longitudinal surface voxels outside each muscle's own intensity band, superior
+     longitudinal's measured before the cap (`--sl-trim-layers`, `--il-trim-layers`, `--trim-sd`);
+   - moves inferior longitudinal that lies above superior longitudinal or in the top quarter of its coronal slice;
    - removes thick dark tongue joined to the outside (`--dark-sd`);
    - drops tongue below the tongue probability set by `--prob-cut` (0.99; 0 turns this off; the atlas step's
      probability with `--prior-refine`), then restores the superior longitudinal cap;
-   - smooths the outline by 1 mm, removing voxels only, so no voxel changes muscle;
-   - removes genioglossus at the side or top of the tongue, or far in front of vertical or superior longitudinal;
+   - smooths the outline by 2 mm, removing voxels only, so no voxel changes muscle;
+   - removes genioglossus at the side or top of the tongue, far in front of vertical or superior longitudinal, or further
+     forward than both;
    - removes the outermost side voxel of vertical and superior longitudinal (`--no-side-shave` turns this off);
-   - gives stray pieces to the label around them and keeps one connected tongue.
+   - gives stray pieces to the label around them and keeps one connected tongue;
+   - moves inferior longitudinal above superior longitudinal or in the top quarter of its coronal slice again;
+   - restores the superior longitudinal cap, then makes superior longitudinal an even layer under the dorsum it covers:
+     down to the depth that keeps its volume, with vertical below, so its underside follows the dorsum (the steep back
+     and sides are left alone);
+   - smooths the boundaries between the muscles by 1 mm, leaving the outline as it is;
+   - makes genioglossus within 4 mm of superior longitudinal vertical, so vertical always lies between them;
+   - makes vertical genioglossus where it lies below the genioglossus of its column, deeper than 1.25 times the usual
+     depth of the vertical-genioglossus border and nearer genioglossus than the rest of vertical, so vertical does not
+     hook under genioglossus;
+   - again moves superior longitudinal lying underneath vertical and restores the cap, so the finished labels cover the
+     dorsum;
+   - keeps vertical, superior longitudinal and genioglossus in one piece each; smaller pieces join the muscles around
+     them.
 
-   Each session's warped labels get the last step too, but are not smoothed. `--no-autofix` skips autofix for both
+   Each session's warped labels get the stray-piece step too, but are not smoothed. `--no-autofix` skips autofix for both
    the template and the sessions.
 6. `register`, `warp_labels`: register the SST to each crop and warp its labels to native space.
 7. `jacobian`: per-label log-Jacobian volumes (two or more sessions).
@@ -104,9 +119,10 @@ images and labels, `flags.json`) and `intermediate/enhance_crop/` (each session'
 
 After QA, `lats -o <run> --qa-labels <corrected template labels> <images>` re-applies the corrections to every session,
 reusing the run's template and registrations; the original run's outputs move to `details/pre_qa/`, and a later
-re-apply replaces the previous re-apply's outputs. A full run refuses a folder that has been through QA; give it a new
-`-o`. A full run also refuses a folder that holds a finished run unless given `--overwrite`, which first deletes that
-run's outputs.
+re-apply replaces the previous re-apply's outputs. `lats -o <run> --refix <images>` does the same with the automatic
+fixes of this LATS version run again on the run's unfixed template labels. A full run refuses a folder that has been
+through QA; give it a new `-o`. A full run also refuses a folder that holds a finished run unless given
+`--overwrite`, which first deletes that run's outputs.
 
 `python -m lats.arrange <run>...` lays out finished runs again, and moves a finished run from an older LATS, which kept
 everything at the top level, into this layout, measuring the session metrics if the run has none (the sessions' images

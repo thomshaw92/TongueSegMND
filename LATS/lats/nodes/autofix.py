@@ -45,17 +45,38 @@ def fill(labels, holes, ban=-1, background=False):
 
 
 def clip_suplong(lab):
-    """No superior longitudinal below the lowest vertical voxel."""
-    vert = np.argwhere(lab == VERTICAL)
-    if not len(vert):
+    """No superior longitudinal underneath vertical: below the highest vertical voxel in its own column, or below the
+    lowest vertical voxel anywhere. Such voxels go to the muscles around them."""
+    vert = lab == VERTICAL
+    if not vert.any():
         return lab
-    below = (lab == SUPLONG) & (np.arange(lab.shape[2]) < vert[:, 2].min())
+    nz = lab.shape[2]
+    z = np.arange(nz)
+    top_v = np.where(vert.any(2), nz - 1 - np.argmax(vert[:, :, ::-1], axis=2), -1)
+    below = (lab == SUPLONG) & ((z < top_v[..., None]) | (z < np.argwhere(vert)[:, 2].min()))
     return fill(lab, below, ban=SUPLONG)
 
 
-def sl_cap(lab):
-    """Makes superior longitudinal a cap over the whole dorsum, at its median thickness: wherever vertical is the top
-    label of a column, out to the tongue's edges, its top voxels become superior longitudinal."""
+def steep_columns(top, has, zooms, max_deg=60.0):
+    """Columns whose top surface is steeper than max_deg (the back or sides of the tongue, not the dorsum): along x or y,
+    the gentler of the height steps to the two neighbouring tongue columns, in mm."""
+    lim, steep, t = np.tan(np.radians(max_deg)), np.zeros(has.shape, bool), top.astype(np.float64)
+    for ax in (0, 1):
+        n = has.shape[ax]
+        lo = tuple(slice(0, n - 1) if a == ax else slice(None) for a in (0, 1))
+        hi = tuple(slice(1, n) if a == ax else slice(None) for a in (0, 1))
+        d = np.where(has[lo] & has[hi], np.abs(t[hi] - t[lo]) * zooms[2] / zooms[ax], np.nan)
+        fwd, bwd = np.full(has.shape, np.nan), np.full(has.shape, np.nan)
+        fwd[lo], bwd[hi] = d, d
+        with np.errstate(invalid="ignore"):
+            steep |= has & (np.fmin(fwd, bwd) > lim)
+    return steep
+
+
+def sl_cap(lab, zooms=(1.0, 1.0, 1.0)):
+    """Makes superior longitudinal a cap over the whole dorsum, at its median thickness: wherever vertical or
+    genioglossus is the top label of a column, out to the tongue's edges, its top voxels become superior longitudinal.
+    Columns on a surface steeper than 60 degrees (the back and sides of the tongue) are left alone."""
     fg = lab > 0
     top = lab.shape[2] - 1 - np.argmax(fg[:, :, ::-1], axis=2)
     tl = np.where(fg.any(2), np.take_along_axis(lab, top[..., None], 2)[..., 0], 0)
@@ -66,13 +87,75 @@ def sl_cap(lab):
     below = np.where(other.any(2), lab.shape[2] - 1 - np.argmax(other[:, :, ::-1], axis=2), -1)
     t = int(statistics.median_low((top - below)[cap]))
     out = lab.copy()
-    for x, y in zip(*np.nonzero(tl == VERTICAL)):
-        col = out[x, y, max(top[x, y] - t + 1, 0):top[x, y] + 1]
-        col[col == VERTICAL] = SUPLONG
+    vz = np.argwhere(lab == VERTICAL)[:, 2]
+    floor = int(vz.min()) if vz.size else 0   # the cap never reaches below the lowest vertical voxel
+    for x, y in zip(*np.nonzero(((tl == VERTICAL) | (tl == GENIO)) & ~steep_columns(top, fg.any(2), zooms))):
+        col = out[x, y, max(top[x, y] - t + 1, floor):top[x, y] + 1]
+        col[(col == VERTICAL) | (col == GENIO)] = SUPLONG
     return out
 
 
-def thin_suplong(lab, zooms, keep=0.8):
+def sl_layer(lab, zooms, max_deg=60.0):
+    """Makes superior longitudinal an even layer under the dorsum it covers: inside vertical and superior longitudinal,
+    voxels whose nearest tongue surface is superior longitudinal facing up (under max_deg from flat) become superior
+    longitudinal down to the depth that keeps its volume there, and vertical below. The back and sides are left alone."""
+    fg = lab > 0
+    surf = fg & ~ndi.binary_erosion(fg, FACE, border_value=0)
+    g = np.gradient(ndi.gaussian_filter(fg.astype(np.float64), [1.5 / z for z in zooms]), *zooms)
+    up = surf & (lab == SUPLONG) & (-g[2] >= np.cos(np.radians(max_deg)) * np.sqrt(g[0] ** 2 + g[1] ** 2 + g[2] ** 2) + 1e-9)
+    if not up.any():
+        return lab
+    depth = ndi.distance_transform_edt(~surf, sampling=zooms).astype(np.float32)
+    zone = ((lab == VERTICAL) | (lab == SUPLONG)) & (ndi.distance_transform_edt(~up, sampling=zooms).astype(np.float32) <= depth + 1e-4)
+    n = int((zone & (lab == SUPLONG)).sum())
+    if not n:
+        return lab
+    out = lab.copy()
+    out[zone] = VERTICAL
+    out[zone & (depth <= np.partition(depth[zone], n - 1)[n - 1])] = SUPLONG
+    return out
+
+
+def genio_gap(lab, zooms, mm=4.0):
+    """Genioglossus lies only under vertical: genioglossus within mm of superior longitudinal becomes vertical."""
+    sl = lab == SUPLONG
+    if not sl.any():
+        return lab
+    near = ndi.distance_transform_edt(~sl, sampling=zooms).astype(np.float32) <= mm + 1e-3
+    return np.where((lab == GENIO) & near, VERTICAL, lab).astype(lab.dtype)
+
+
+def unhook(lab, zooms, k=1.25):
+    """Vertical does not hook under genioglossus: vertical below the genioglossus of its column and farther from
+    superior longitudinal than k times the median distance of the vertical-genioglossus border becomes genioglossus;
+    columns with no genioglossus are left alone, and only voxels nearer genioglossus than the rest of vertical change."""
+    gg, sl = lab == GENIO, lab == SUPLONG
+    edge = gg & ndi.binary_dilation(lab == VERTICAL, FACE)
+    if not (edge.any() and sl.any()):
+        return lab
+    d = ndi.distance_transform_edt(~sl, sampling=zooms).astype(np.float32)
+    low = gg.argmax(2)   # 0 where the column has no genioglossus
+    cand = (lab == VERTICAL) & (np.arange(lab.shape[2])[None, None, :] < low[..., None]) & (d > k * float(np.median(d[edge].astype(np.float64))) + 1e-3)
+    rest = (lab == VERTICAL) & ~cand
+    if not (cand.any() and rest.any()):
+        return lab
+    hook = cand & (ndi.distance_transform_edt(~gg, sampling=zooms).astype(np.float32) < ndi.distance_transform_edt(~rest, sampling=zooms).astype(np.float32) - 1e-3)   # nearer genioglossus than the other vertical
+    return np.where(hook, GENIO, lab).astype(lab.dtype)
+
+
+def smooth_muscles(lab, zooms, mm=1.0):
+    """Smooths the boundaries between the muscles (the outline stays): a tongue voxel takes the muscle with the largest
+    Gaussian-weighted (mm) share of its neighbourhood, keeping its own on a tie."""
+    fg = lab > 0
+    if not fg.any():
+        return lab
+    w = np.stack([ndi.gaussian_filter((lab == k).astype(np.float64), [mm / z for z in zooms]) for k in LABELS])
+    best = np.asarray(LABELS, lab.dtype)[w.argmax(0)]
+    own = np.take_along_axis(w, (np.clip(lab, 1, len(LABELS)) - 1)[None].astype(np.intp), 0)[0]
+    return np.where(fg & (w.max(0) > own + 1e-9), best, lab).astype(lab.dtype)
+
+
+def thin_suplong(lab, zooms, keep=0.9):
     """Keeps the outer ``keep`` share of superior longitudinal by depth below the tongue surface; deeper voxels go to
     the nearest other muscle."""
     sl = lab == SUPLONG
@@ -119,10 +202,13 @@ def follow_dorsum(pre, post):
 
 
 def order_inflong(lab):
-    """No inferior longitudinal above the lowest superior longitudinal voxel of its column; those join their neighbours."""
-    sl = lab == SUPLONG
+    """No inferior longitudinal above the lowest superior longitudinal voxel of its column, or in the top quarter of its
+    coronal slice's tongue; those join their neighbours."""
+    sl, z = lab == SUPLONG, np.arange(lab.shape[2])[None, None, :]
     low = np.where(sl.any(2), sl.argmax(2), lab.shape[2])
-    bad = (lab == INFLONG) & (np.arange(lab.shape[2])[None, None, :] > low[..., None])
+    fg = (lab > 0).any(0)
+    top, bot = lab.shape[2] - 1 - np.argmax(fg[:, ::-1], 1), np.argmax(fg, 1)
+    bad = (lab == INFLONG) & ((z > low[..., None]) | (z > (top - 0.25 * (top - bot))[None, :, None]))
     return fill(lab, bad, ban=INFLONG) if bad.any() else lab
 
 
@@ -133,9 +219,9 @@ def dark_cut(lab, image, k=3.0):
     return np.where(dark & ndi.binary_propagation(~fg, FACE, mask=dark | ~fg), 0, lab).astype(lab.dtype)
 
 
-def smooth(lab, zooms):
-    """Smooths the outline by removal only: tongue where the outline blurred by 1 mm is under half goes; the rest keeps its label."""
-    keep = ndi.gaussian_filter((lab > 0).astype(np.float32), [1.0 / z for z in zooms]) >= 0.5
+def smooth(lab, zooms, mm=2.0):
+    """Smooths the outline by removal only: tongue where the outline blurred by mm is under half goes; the rest keeps its label."""
+    keep = ndi.gaussian_filter((lab > 0).astype(np.float32), [mm / z for z in zooms]) >= 0.5
     return np.where(keep, lab, 0).astype(lab.dtype)
 
 
@@ -155,6 +241,17 @@ def drop_pieces(lab, zooms, labels=LABELS):
     return fill(keep, (lab > 0) & (keep == 0), background=True)
 
 
+def one_piece(lab, labels=(VERTICAL, SUPLONG, GENIO)):
+    """Vertical, superior longitudinal and genioglossus keep their largest piece; the rest joins the muscles around it."""
+    keep = lab.copy()
+    for k in labels:
+        cc, n = ndi.label(lab == k, FACE)
+        if n > 1:
+            keep[(cc > 0) & (cc != np.bincount(cc.ravel())[1:].argmax() + 1)] = 0
+    holes = (lab > 0) & (keep == 0)
+    return fill(keep, holes) if holes.any() else lab
+
+
 def largest_piece(lab):
     cc, n = ndi.label(lab > 0, FACE)
     if n < 2:
@@ -163,7 +260,8 @@ def largest_piece(lab):
 
 
 def genio_rules(lab, zooms):
-    """Removes genioglossus at the side or top of the tongue, or far in front of vertical or superior longitudinal."""
+    """Removes genioglossus at the side or top of the tongue, more than 4 mm in front of vertical or 11 mm in front of
+    superior longitudinal, or in front of both, in its sagittal slice."""
     gg = lab == GENIO
     if not gg.any():
         return lab
@@ -183,6 +281,7 @@ def genio_rules(lab, zooms):
         bad |= z > extent(lab == VERTICAL, z, (0, 2), True)[None, :, None]
         bad |= (y - extent(lab == VERTICAL, y, (1, 2), True)[:, None, None]) * zooms[1] > 4.0
         bad |= (y - extent(lab == SUPLONG, y, (1, 2), True)[:, None, None]) * zooms[1] > 11.0
+        bad |= y > np.fmax(extent(lab == VERTICAL, y, (1, 2), True), extent(lab == SUPLONG, y, (1, 2), True))[:, None, None]
     bad &= gg
     if not bad.any():
         return lab
@@ -207,23 +306,33 @@ def autofix(lab, image, zooms, sl_layers=2, il_layers=3, k=2.0, tongue_prob=None
         changed[name] = int((new != old).sum())
         return new
 
-    out = step("cap", sl_cap(lab), lab)
+    out = step("cap", sl_cap(lab, zooms), lab)
     out = step("thin", thin_suplong(out, zooms), out)
     out = step("clip", clip_suplong(out), out)
-    out = step("trim", follow_dorsum(out, trim(out, image, SUPLONG, *band(image, out == SUPLONG, k), sl_layers)), out)
+    # superior longitudinal's band from the labels as given, before the cap and thin
+    out = step("trim", follow_dorsum(out, trim(out, image, SUPLONG, *band(image, lab == SUPLONG, k), sl_layers)), out)
     out = step("trim_il", trim(out, image, INFLONG, *band(image, out == INFLONG, k), il_layers), out)
     out = step("order", order_inflong(out), out)
     if dark_sd:
         out = step("dark", dark_cut(out, image, dark_sd), out)
     if prob_cut:
         out = step("prob_cut", fill(out, (out > 0) & (tongue_prob < prob_cut), background=True), out)
-        out = step("cap_after_cut", sl_cap(out), out)
+        out = step("cap_after_cut", sl_cap(out, zooms), out)
     out = step("smooth", smooth(out, zooms), out)
     out = step("genio", genio_rules(out, zooms), out)
     if shave:
         out = step("shave", shave_side(out), out)
     out = step("pieces", drop_pieces(out, zooms), out)
     out = step("largest", largest_piece(out), out)
+    out = step("order_again", order_inflong(out), out)
+    out = step("cap_again", sl_cap(out, zooms), out)
+    out = step("layer", sl_layer(out, zooms), out)
+    out = step("smooth_muscles", smooth_muscles(out, zooms), out)
+    out = step("genio_gap", genio_gap(out, zooms), out)
+    out = step("unhook", unhook(out, zooms), out)
+    out = step("clip_again", clip_suplong(out), out)
+    out = step("cap_last", sl_cap(out, zooms), out)
+    out = step("one_piece", one_piece(out), out)
     return out, changed
 
 
@@ -268,10 +377,10 @@ def _autofix(sst_labels, sst_image, output_dir, sl_layers=2, il_layers=3, k=2.0,
     if prob_cut:
         if not probs:
             raise ValueError("--prob-cut needs the segmenter's probabilities (sst_seg_probs.nii.gz)")
-        p4 = np.asanyarray(nib.load(probs).dataobj)
-        if p4.shape[:3] != li.shape[:3]:
-            raise ValueError(f"autofix: probabilities {p4.shape} and labels {li.shape} differ")
-        tongue = 1 - p4[..., 0].astype(np.float32)
+        p = np.asanyarray(nib.load(probs).dataobj)
+        if p.shape[:3] != li.shape[:3]:
+            raise ValueError(f"autofix: probabilities {p.shape} and labels {li.shape} differ")
+        tongue = (p if p.ndim == 3 else 1 - p[..., 0]).astype(np.float32)   # a 3D file is the tongue probability
         nib.save(nib.Nifti1Image(tongue, li.affine), str(Path(output_dir) / "sst_seg_tongue_prob.nii.gz"))
         tp = apply_orientation(tongue, ornt_transform(own, ras))
     out, changed = autofix(lab, img, zooms, sl_layers, il_layers, k, tp, prob_cut, dark_sd, shave)
@@ -279,7 +388,7 @@ def _autofix(sst_labels, sst_image, output_dir, sl_layers=2, il_layers=3, k=2.0,
     hdr.set_data_dtype(np.uint8)
     path = Path(output_dir) / "sst_seg_autofix.nii.gz"
     nib.save(nib.Nifti1Image(apply_orientation(out, ornt_transform(ras, own)).astype(np.uint8), li.affine, hdr), str(path))
-    settings = {"sl_trim_layers": sl_layers, "il_trim_layers": il_layers, "trim_sd": k, "smooth_mm": 1.0, "smooth": "outline only", "prob_cut": prob_cut, "dark_sd": dark_sd, "side_shave": shave}
+    settings = {"sl_trim_layers": sl_layers, "il_trim_layers": il_layers, "trim_sd": k, "smooth_mm": 2.0, "smooth": "outline only", "sl_cap": "whole dorsum (vertical or genioglossus on top, surface under 60 degrees), again last", "sl_thin_keep": 0.9, "sl_clip": "none underneath vertical, per column", "sl_layer": "even depth under the upward-facing dorsum it covers (under 60 degrees), volume kept", "muscle_smooth_mm": 1.0, "genio_gap_mm": 4.0, "il_order": "none above superior longitudinal in its column or in the top quarter of its coronal slice, again before the last cap", "unhook_k": 1.25, "one_piece": "vertical, superior longitudinal, genioglossus, last", "prob_cut": prob_cut, "dark_sd": dark_sd, "side_shave": shave}
     (Path(output_dir) / "autofix.json").write_text(json.dumps({"settings": settings, "changed": changed}, indent=2) + "\n")
     return str(path)
 

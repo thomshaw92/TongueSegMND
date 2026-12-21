@@ -91,8 +91,8 @@ def _build_parser() -> argparse.ArgumentParser:
                           "again from the network tongue's centre, and left out if it still misses. Needs a segmenter "
                           "that supports --save-probs")
     pri.add_argument("--no-autofix", dest="autofix", action="store_false",
-                     help="skip the automatic template and session fixes (clip, tongue N4 and intensity "
-                          "trims, smoothing, stray pieces, one connected tongue)")
+                     help="skip the automatic template and session fixes (superior longitudinal cap, thin and "
+                          "clip, tongue N4 and intensity trims, smoothing, stray pieces, one connected tongue)")
     pri.add_argument("--sl-trim-layers", type=int, default=2,
                      help="superior longitudinal intensity trim depth in voxel layers (default 2; 0 skips it)")
     pri.add_argument("--il-trim-layers", type=int, default=3,
@@ -119,6 +119,10 @@ def _build_parser() -> argparse.ArgumentParser:
                          "sessions of the finished run in -o, reusing its template and registrations, and uses the "
                          "midline saved with them. The original run's outputs are kept in details/pre_qa/; a later re-apply "
                          "replaces the previous re-apply's outputs")
+    qa.add_argument("--refix", action="store_true",
+                    help="runs the template's automatic fixes again with this LATS on the finished run in -o and maps "
+                         "them to the sessions, reusing its template and registrations (for runs made before the fixes "
+                         "changed); the original run's outputs are kept in details/pre_qa/ as with --qa-labels")
     lat = p.add_argument_group("lateralisation")
     lat.add_argument("--midline-label", type=int, default=4,
                      help="label whose centroid defines the midline "
@@ -171,7 +175,8 @@ def _config_from_args(args) -> LatsConfig:
                    if args.container and Path(args.container).is_file() else args.container),
         pipeline=args.pipeline.resolve() if args.pipeline else None,
         assets=args.assets.resolve() if args.assets else None,
-        qa_labels=args.qa_labels.resolve() if args.qa_labels else None,
+        qa_labels=(args.qa_labels.resolve() if args.qa_labels else
+                   sst_dir(args.output_prefix.resolve()) / "sst_seg_autofix.nii.gz" if args.refix and args.output_prefix else None),
         container_args=args.container_args,
         postproc=not args.no_postproc,
         template_iterations=args.template_iterations,
@@ -251,6 +256,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.images and not args.check_deps:
         print("error: at least one input image is required", file=sys.stderr)
         return 2
+    if args.refix and (args.qa_labels or not args.autofix):
+        print("error: --refix runs the automatic fixes itself; it cannot take --qa-labels or --no-autofix", file=sys.stderr)
+        return 2
 
     config = _config_from_args(args)
     out = config.output_prefix
@@ -325,7 +333,7 @@ def main(argv: list[str] | None = None) -> int:
         from .reapply import prepare_reapply
         try:
             unpack(out)
-            qa_read = prepare_reapply(config)
+            qa_read = prepare_reapply(config, refix=args.refix)
         except (OSError, ValueError, RuntimeError) as exc:
             if flags_path(out).is_file():
                 pack(out)
@@ -362,7 +370,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     from .flags import write_flags
     write_flags(config)
-    if config.qa_labels:
+    if config.qa_labels and not args.refix:
         from .reapply import write_applied
         try:
             write_applied(config, qa_read)

@@ -74,6 +74,17 @@ dump("inferior_clip", R.suplong_inferior_clip(L))
 dump("surface_trim", R.surface_trim(L, img, lo, hi))
 dump("clean", R.clean_labels(L, ZOOMS))
 dump("smooth", R.smooth_labels(L, ZOOMS, 1.0))
+dump("sl_layer", R.sl_layer(L, ZOOMS))
+dump("smooth_muscles", R.smooth_muscles(L, ZOOMS, 1.0))
+dump("genio_gap", R.genio_gap(L, ZOOMS, 4.0))
+U = L.copy()   # no superior longitudinal underneath, so vertical under genioglossus lies deep
+U[(U == R.SUPLONG) & (np.arange(NZ)[None, None, :] < NZ * 0.55)] = R.VERTICAL
+dump("unhook_label", U)
+dump("unhook", R.unhook(U, ZOOMS))
+P1 = L.copy()   # stray pieces of three muscles
+P1[11, 13, 12] = R.SUPLONG; P1[11, 9, 9] = R.GENIO; P1[3:5, 12:14, 13:15] = R.VERTICAL
+dump("one_piece_label", P1)
+dump("one_piece", R.one_piece(P1))
 json.dump({k: list(R.muscle_band(img, L, k, 2.0)) for k in (R.SUPLONG, R.INFLONG)}, open(os.path.join(OUT, "muscle_band.json"), "w"))
 O = L.copy()
 O[(O == R.SUPLONG) & (np.arange(NX)[:, None, None] < 6)] = R.INFLONG
@@ -83,19 +94,24 @@ I2[(L == R.INFLONG) & ~R.erode6(L > 0)] *= 0.5
 dump("il_image", I2)
 dump("il_trim", R.surface_trim(L, I2, *R.muscle_band(I2, L, R.INFLONG, 2.0), iters=3, which=(R.INFLONG,)))
 dump("order_inflong", R.order_inflong(O))
+T = L.copy()   # one side with no superior longitudinal, inferior longitudinal up to the top
+T[(T == R.SUPLONG) & (np.arange(NX)[:, None, None] >= NX - 6)] = R.INFLONG
+dump("order_top_label", T)
+dump("order_inflong_top", R.order_inflong(T))
 G = L.copy()
 G[0:2, 10:14, 6:12] = R.GENIO
 G[10:12, 12:14, 18:20] = R.GENIO
 dump("genio_label", G)
 dump("genio_rules", R.genio_rules(G, ZOOMS))
 assert (R.genio_rules(G, ZOOMS) != G).any() and (R.genio_rules(L, ZOOMS) == L).all()
-B = np.zeros((6, 32, 8), dtype=np.int32)
+B = np.zeros((9, 32, 8), dtype=np.int32)
 B[0:3, 2:28, 4:7], B[0:3, 2:13, 7], B[0:3, 2:32, 1:4] = R.VERTICAL, R.SUPLONG, R.GENIO
 B[3:6, 2:10, 4:7], B[3:6, 2:31, 7], B[3:6, 2:21, 1:4] = R.VERTICAL, R.SUPLONG, R.GENIO
+B[6:9, 2:20, 4:7], B[6:9, 2:20, 7], B[6:9, 2:23, 1:4] = R.VERTICAL, R.SUPLONG, R.GENIO   # 3 mm ahead of both
 dump("genio_front_label", B)
 dump("genio_front", R.genio_rules(B, ZOOMS))
 gf = R.genio_rules(B, ZOOMS)
-assert (gf[0:3] != B[0:3]).any() and (gf[3:6] != B[3:6]).any(), "both front rules act"
+assert (gf[0:3] != B[0:3]).any() and (gf[3:6] != B[3:6]).any() and (gf[6:9] != B[6:9]).any(), "all three front rules act"
 gd = np.indices((24, 24, 28))
 DL = np.where(((gd - 12) ** 2).sum(0) <= 81, 1, 0).astype(np.int32)
 DL[9:15, 8:16, 20:27] = R.SUPLONG
@@ -125,7 +141,8 @@ dump("cap_label", C)
 dump("sl_cap", R.sl_cap(C))
 dump("pipeline_gentle", R.run_pipeline(L, img, ZOOMS, {
     "thin": True, "inferior_clip": True, "sl_cap": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0,
-    "follow_dorsum": True, "order": True, "smooth": True, "sigma": 1.0, "genio": True, "clean": True}))
+    "follow_dorsum": True, "order": True, "smooth": True, "sigma": 1.0, "genio": True, "clean": True,
+    "sl_layer": True, "muscle_smooth": True, "muscle_sigma": 1.0, "genio_gap": True, "unhook": True, "one_piece": True}))
 cuts = R.run_pipeline(L, img, ZOOMS, {"inferior_clip": True, "sl_cap": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
                                      "order": True, "dark_sd": 3.0, "prob_cut": 0.99, "smooth": True, "sigma": 1.0, "genio": True, "shave": True, "clean": True}, TP)
 dump("pipeline_cuts", cuts)

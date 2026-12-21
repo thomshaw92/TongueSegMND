@@ -132,7 +132,67 @@ def tissue_band(image, labels, k=1.5):
     return med - k * mad, med + k * mad
 
 
-def thin_suplong(labels, zooms, keep_frac=0.8):
+def sl_layer(labels, zooms, max_deg=60.0):
+    """Superior longitudinal as an even layer under the dorsum it covers: inside vertical and superior longitudinal,
+    voxels whose nearest tongue surface is superior longitudinal facing up (under max_deg) become superior longitudinal
+    down to the depth that keeps its volume there, and vertical below. The back and sides are left alone."""
+    fg = labels > 0
+    surf = fg & ~erode6(fg)
+    g = np.gradient(_gaussian(fg, [1.5 / z for z in zooms]), *zooms)
+    up = surf & (labels == SUPLONG) & (-g[2] >= math.cos(math.radians(max_deg)) * np.sqrt(g[0] ** 2 + g[1] ** 2 + g[2] ** 2) + 1e-9)
+    if not up.any():
+        return labels
+    depth = edt(~surf, zooms)
+    zone = ((labels == VERTICAL) | (labels == SUPLONG)) & (edt(~up, zooms) <= depth + 1e-4)
+    n = int((zone & (labels == SUPLONG)).sum())
+    if not n:
+        return labels
+    out = labels.copy()
+    out[zone] = VERTICAL
+    out[zone & (depth <= np.partition(depth[zone], n - 1)[n - 1])] = SUPLONG
+    return out
+
+
+def unhook(labels, zooms, k=1.25):
+    """Vertical does not hook under genioglossus: vertical below the genioglossus of its column and farther from
+    superior longitudinal than k times the median distance of the vertical-genioglossus border becomes genioglossus;
+    columns with no genioglossus are left alone, and only voxels nearer genioglossus than the rest of vertical change."""
+    gg, sl = labels == GENIO, labels == SUPLONG
+    edge = gg & dilate6(labels == VERTICAL)
+    if not (edge.any() and sl.any()):
+        return labels
+    d = edt(~sl, zooms)
+    low = gg.argmax(2)   # 0 where the column has no genioglossus
+    cand = (labels == VERTICAL) & (np.arange(labels.shape[2])[None, None, :] < low[..., None]) & (d > k * float(np.median(d[edge].astype(np.float64))) + 1e-3)
+    rest = (labels == VERTICAL) & ~cand
+    if not (cand.any() and rest.any()):
+        return labels
+    hook = cand & (edt(~gg, zooms) < edt(~rest, zooms) - 1e-3)   # nearer genioglossus than the other vertical
+    return np.where(hook, GENIO, labels).astype(labels.dtype)
+
+
+def genio_gap(labels, zooms, mm=4.0):
+    """Genioglossus lies only under vertical: genioglossus within mm of superior longitudinal becomes vertical."""
+    sl = labels == SUPLONG
+    if not sl.any():
+        return labels
+    near = edt(~sl, zooms) <= mm + 1e-3
+    return np.where((labels == GENIO) & near, VERTICAL, labels).astype(labels.dtype)
+
+
+def smooth_muscles(labels, zooms, sigma_mm=1.0):
+    """Smooths the boundaries between the muscles (the outline stays): a tongue voxel takes the muscle with the largest
+    Gaussian-weighted share of its neighbourhood, keeping its own on a tie."""
+    fg = labels > 0
+    if not fg.any():
+        return labels
+    w = np.stack([_gaussian(labels == k, [sigma_mm / z for z in zooms]) for k in LABELS])
+    best = np.asarray(LABELS)[w.argmax(0)]
+    own = np.take_along_axis(w, (np.clip(labels, 1, len(LABELS)) - 1)[None].astype(np.intp), 0)[0]
+    return np.where(fg & (w.max(0) > own + 1e-9), best, labels).astype(labels.dtype)
+
+
+def thin_suplong(labels, zooms, keep_frac=0.9):
     """Keep the outer ``keep_frac`` of sup-long by depth; reassign the rest to the nearest label."""
     out = labels.copy()
     depth = edt(out > 0, zooms)
@@ -146,20 +206,38 @@ def thin_suplong(labels, zooms, keep_frac=0.8):
 
 
 def suplong_inferior_clip(labels):
-    """Sup-long cannot extend inferiorly past the lowest vertical/transverse voxel."""
+    """Sup-long never sits underneath vertical: below its column's highest vertical voxel, or the lowest vertical voxel."""
     out = labels.copy()
     vert = out == VERTICAL
     if vert.sum() == 0:
         return out
     zmin = int(np.argwhere(vert)[:, 2].min())     # axis 2 = superior; inferior = low z
-    zz = np.broadcast_to(np.arange(out.shape[2]), out.shape)
-    below = (out == SUPLONG) & (zz < zmin)
+    nz = out.shape[2]
+    top_v = np.where(vert.any(2), nz - 1 - np.argmax(vert[:, :, ::-1], axis=2), -1)   # highest vertical in each column
+    zz = np.broadcast_to(np.arange(nz), out.shape)
+    below = (out == SUPLONG) & ((zz < zmin) | (zz < top_v[..., None]))
     out[below] = 0
     return fill_nearest(out, below, ban=SUPLONG)
 
 
-def sl_cap(labels):
-    """Superior longitudinal as a cap over the whole dorsum: wherever vertical tops a column, out to the tongue's edges, its top voxels become superior longitudinal at the cap's median thickness."""
+def steep_columns(top, has, zooms, max_deg=60.0):
+    """Columns whose top surface is steeper than max_deg (the back or sides of the tongue, not the dorsum): along x or y,
+    the gentler of the height steps to the two neighbouring tongue columns, in mm."""
+    lim, steep, t = np.tan(np.radians(max_deg)), np.zeros(has.shape, bool), top.astype(np.float64)
+    for ax in (0, 1):
+        n = has.shape[ax]
+        lo = tuple(slice(0, n - 1) if a == ax else slice(None) for a in (0, 1))
+        hi = tuple(slice(1, n) if a == ax else slice(None) for a in (0, 1))
+        d = np.where(has[lo] & has[hi], np.abs(t[hi] - t[lo]) * zooms[2] / zooms[ax], np.nan)
+        fwd, bwd = np.full(has.shape, np.nan), np.full(has.shape, np.nan)
+        fwd[lo], bwd[hi] = d, d
+        with np.errstate(invalid="ignore"):
+            steep |= has & (np.fmin(fwd, bwd) > lim)
+    return steep
+
+
+def sl_cap(labels, zooms=(1.0, 1.0, 1.0)):
+    """Superior longitudinal as a cap over the whole dorsum: wherever vertical or genioglossus tops a column, out to the tongue's edges, its top voxels become superior longitudinal at the cap's median thickness."""
     nz = labels.shape[2]
     fg = labels > 0
     has = fg.any(axis=2)
@@ -176,9 +254,11 @@ def sl_cap(labels):
             n += 1; z -= 1
         runs.append(n)
     t = sorted(runs)[(len(runs) - 1) // 2]
-    for x, y in zip(*np.nonzero(tl == VERTICAL)):
-        for z in range(max(top[x, y] - t + 1, 0), top[x, y] + 1):
-            if out[x, y, z] == VERTICAL:
+    vz = np.argwhere(labels == VERTICAL)[:, 2]
+    floor = int(vz.min()) if vz.size else 0   # the cap never reaches below the lowest vertical voxel
+    for x, y in zip(*np.nonzero(((tl == VERTICAL) | (tl == GENIO)) & ~steep_columns(top, has, zooms))):
+        for z in range(max(top[x, y] - t + 1, floor), top[x, y] + 1):
+            if out[x, y, z] in (VERTICAL, GENIO):
                 out[x, y, z] = SUPLONG
     return out
 
@@ -246,11 +326,25 @@ def muscle_band(image, labels, label, k=2.0):
 
 
 def order_inflong(labels):
-    """No inferior longitudinal above the lowest superior longitudinal voxel of its column; those join their neighbours."""
-    sl = labels == SUPLONG
+    """No inferior longitudinal above the lowest superior longitudinal voxel of its column, or in the top quarter of its
+    coronal slice's tongue; those join their neighbours."""
+    sl, z = labels == SUPLONG, np.arange(labels.shape[2])[None, None, :]
     low = np.where(sl.any(2), sl.argmax(2), labels.shape[2])
-    bad = (labels == INFLONG) & (np.arange(labels.shape[2])[None, None, :] > low[..., None])
+    fg = (labels > 0).any(0)
+    top, bot = labels.shape[2] - 1 - np.argmax(fg[:, ::-1], 1), np.argmax(fg, 1)
+    bad = (labels == INFLONG) & ((z > low[..., None]) | (z > (top - 0.25 * (top - bot))[None, :, None]))
     return fill_nearest(np.where(bad, 0, labels).astype(labels.dtype), bad, ban=INFLONG)
+
+
+def one_piece(labels, which=(VERTICAL, SUPLONG, GENIO)):
+    """Vertical, superior longitudinal and genioglossus keep their largest piece; the rest joins the muscles around it."""
+    keep = labels.copy()
+    for k in which:
+        m = labels == k
+        if m.any():
+            keep[m & ~major_cc(m, 1.0, one=True)] = 0
+    holes = (labels > 0) & (keep == 0)
+    return fill_nearest(keep, holes) if holes.any() else labels
 
 
 def largest_piece(labels):
@@ -258,7 +352,7 @@ def largest_piece(labels):
     return np.where(keep, labels, 0).astype(labels.dtype)
 
 
-def smooth_labels(labels, zooms, sigma_mm=1.0):
+def smooth_labels(labels, zooms, sigma_mm=2.0):
     """Smooths the outline by removal only: tongue where the blurred outline is under half goes; the rest keeps its label."""
     keep = _gaussian(labels > 0, [sigma_mm / z for z in zooms]) >= 0.5
     return np.where(keep, labels, 0).astype(labels.dtype)
@@ -334,6 +428,7 @@ def genio_rules(labels, zooms):
         bad |= z > extent(labels == VERTICAL, z, (0, 2), True)[None, :, None]
         bad |= (y - extent(labels == VERTICAL, y, (1, 2), True)[:, None, None]) * zooms[1] > 4.0
         bad |= (y - extent(labels == SUPLONG, y, (1, 2), True)[:, None, None]) * zooms[1] > 11.0
+        bad |= y > np.fmax(extent(labels == VERTICAL, y, (1, 2), True), extent(labels == SUPLONG, y, (1, 2), True))[:, None, None]
     bad &= gg
     if not bad.any():
         return labels
@@ -403,14 +498,14 @@ def run_pipeline(labels, image, zooms, steps, tongue_prob=None, mirror=None):
         labels, tongue_prob = move_volumes([labels, tongue_prob], zooms, move_rotation(deg), mm, tongue_centre(labels, zooms))
     out = labels.copy()
     if steps.get("sl_cap"):
-        out = sl_cap(out)
+        out = sl_cap(out, zooms)
     if steps.get("thin"):
-        out = thin_suplong(out, zooms, steps.get("keep_frac", 0.8))
+        out = thin_suplong(out, zooms, steps.get("keep_frac", 0.9))
     if steps.get("inferior_clip"):
         out = suplong_inferior_clip(out)
     pre, k = out.copy(), steps.get("trim_sd", 2.0)
     if steps.get("sl_trim"):
-        out = surface_trim(out, image, *muscle_band(image, out, SUPLONG, k), iters=steps["sl_trim"], which=(SUPLONG,))
+        out = surface_trim(out, image, *muscle_band(image, labels, SUPLONG, k), iters=steps["sl_trim"], which=(SUPLONG,))   # band from the labels as given
     if steps.get("follow_dorsum"):
         out = follow_dorsum(pre, out)
     if steps.get("il_trim"):
@@ -423,9 +518,9 @@ def run_pipeline(labels, image, zooms, steps, tongue_prob=None, mirror=None):
         unsure = (out > 0) & (tongue_prob < steps["prob_cut"])
         out = fill_nearest(np.where(unsure, 0, out), unsure, background=True)
         if steps.get("sl_cap"):
-            out = sl_cap(out)
+            out = sl_cap(out, zooms)
     if steps.get("smooth"):
-        out = smooth_labels(out, zooms, steps.get("sigma", 1.0))
+        out = smooth_labels(out, zooms, steps.get("sigma", 2.0))
     if steps.get("genio"):
         out = genio_rules(out, zooms)
     if steps.get("shave"):
@@ -435,6 +530,24 @@ def run_pipeline(labels, image, zooms, steps, tongue_prob=None, mirror=None):
     if steps.get("mirror") and mirror is not None and tongue_prob is not None:
         out = mirror_cut(out, zooms, mirror["affine"], mirror["point"], mirror["normal"], tongue_prob)
         out = largest_piece(clean_labels(out, zooms))
+    if steps.get("order"):
+        out = order_inflong(out)
+    if steps.get("sl_cap"):
+        out = sl_cap(out, zooms)
+    if steps.get("sl_layer"):
+        out = sl_layer(out, zooms)
+    if steps.get("muscle_smooth"):
+        out = smooth_muscles(out, zooms, steps.get("muscle_sigma", 1.0))
+    if steps.get("genio_gap"):
+        out = genio_gap(out, zooms)
+    if steps.get("unhook"):
+        out = unhook(out, zooms)
+    if steps.get("inferior_clip"):
+        out = suplong_inferior_clip(out)
+    if steps.get("sl_cap"):
+        out = sl_cap(out, zooms)   # last, so the finished labels cover the dorsum
+    if steps.get("one_piece"):
+        out = one_piece(out)
     return out
 
 

@@ -58,17 +58,19 @@ def qa_hashes(config: LatsConfig) -> dict:
     return {"sha256": _sha256(config.qa_labels), "sidecar_sha256": _sha256(side) if side.is_file() else None}
 
 
-def prepare_reapply(config: LatsConfig) -> dict:
-    """Checks the run and the QA labels, moves the original outputs to pre_qa/ and returns the QA hashes."""
-    hashes = qa_hashes(config)
-    files = reuse_files(config)
-    paths = [p for v in files.values() for p in (v if isinstance(v, list) else [v]) if p != ""]
-    missing = [str(p) for p in paths if not Path(p).is_file()]
-    if missing:
-        raise FileNotFoundError("--qa-labels needs the finished LATS run in -o; missing: " + ", ".join(missing[:4]))
-    tpl, qa = nib.load(files["template"]), nib.load(config.qa_labels)
-    if tpl.shape[:3] != qa.shape[:3] or not np.allclose(tpl.affine, qa.affine, atol=1e-3):
-        raise ValueError(f"{config.qa_labels.name} is not on this run's template grid")
+def refix_template(config: LatsConfig) -> None:
+    """Runs the template's automatic fixes again with this LATS, from the run's unfixed template labels."""
+    from .nodes.autofix import _autofix
+    sd = sst_dir(config.output_prefix)
+    labels, probs = (("sst_seg_refined.nii.gz", "sst_seg_atlas_probs.nii.gz") if config.prior_refine
+                     else ("sst_seg.nii.gz", "sst_seg_probs.nii.gz"))
+    if not (sd / probs).is_file():
+        probs = "sst_seg_tongue_prob.nii.gz"   # what the first run's fixes derived from the probabilities
+    _autofix(str(sd / labels), str(sd / "T_template0.nii.gz"), str(sd), config.sl_trim_layers, config.il_trim_layers,
+             config.trim_sd, str(sd / probs) if config.prob_cut else "", config.prob_cut, config.dark_sd, config.side_shave)
+
+
+def check_qa_record(config: LatsConfig, template: Path) -> None:
     side = qa_sidecar(config)
     if not side.is_file():
         raise ValueError(f"{config.qa_labels.name} has no QA record ({side.name}); include it in the QA app first")
@@ -77,23 +79,42 @@ def prepare_reapply(config: LatsConfig) -> dict:
         raise ValueError(f"{side.name} is not a finished include (status {r.get('status')}, decision {r.get('decision')})")
     if not r.get("template_sha256"):
         print(f"note: {side.name} has no template_sha256 (an older QA app); the template is not checked", file=sys.stderr)
-    elif r["template_sha256"] != _sha256(files["template"]):
-        raise ValueError(f"{config.qa_labels.name} was drawn on a different template: {files['template']} changed since "
+    elif r["template_sha256"] != _sha256(template):
+        raise ValueError(f"{config.qa_labels.name} was drawn on a different template: {template} changed since "
                          "the QA; open the QA app to check this template again")
+
+
+def prepare_reapply(config: LatsConfig, refix: bool = False) -> dict:
+    """Checks the run and the QA labels (with ``refix``, the labels refix_template wrote), moves the original outputs to
+    pre_qa/ and returns the QA hashes."""
+    hashes = {} if refix else qa_hashes(config)
+    files = reuse_files(config)
+    paths = [p for v in files.values() for p in (v if isinstance(v, list) else [v]) if p != ""]
+    missing = [str(p) for p in paths if not Path(p).is_file()]
+    if missing:
+        raise FileNotFoundError("--qa-labels needs the finished LATS run in -o; missing: " + ", ".join(missing[:4]))
+    tpl, qa = nib.load(files["template"]), nib.load(config.qa_labels)
+    if tpl.shape[:3] != qa.shape[:3] or not np.allclose(tpl.affine, qa.affine, atol=1e-3):
+        raise ValueError(f"{config.qa_labels.name} is not on this run's template grid")
+    if not refix:
+        check_qa_record(config, files["template"])
     out = config.output_prefix
     pre = pre_qa_dir(out)
     run = pre / "lats_run.json" if (pre / "lats_run.json").is_file() else manifest_path(out)
     if not run.is_file():
         raise FileNotFoundError(f"--qa-labels needs the run's {run.name} in -o")
     rec = json.loads(run.read_text())
-    differ = [f"{k} {rec[k]} vs {getattr(config, k)}" for k in ("reg_transform", "autofix", "shape")
-              if k in rec and rec[k] != getattr(config, k)]
+    keys = ("reg_transform", "autofix", "shape") + (("prior_refine", "sl_trim_layers", "il_trim_layers", "trim_sd",
+                                                     "prob_cut", "dark_sd", "side_shave") if refix else ())
+    differ = [f"{k} {rec[k]} vs {getattr(config, k)}" for k in keys if k in rec and rec[k] != getattr(config, k)]
     if differ:
         raise ValueError("re-apply with the original run's settings; these differ: " + ", ".join(differ))
     before = [str(Path(t["image"]).resolve()) for t in rec["timepoints"]]
     now = [str(Path(tp.image).resolve()) for tp in config.timepoints]
     if before != now:
         raise ValueError(f"the sessions differ from the original run: {before} vs {now}")
+    if refix:
+        refix_template(config)
     from .arrange import clear
     clear(out)
     qa_applied_path(out).unlink(missing_ok=True)

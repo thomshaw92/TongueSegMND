@@ -17,7 +17,7 @@ const dims = lab.dims;
 const L = Int32Array.from(lab.data);
 const img = Float32Array.from(load('phantom_image').data);
 const CUTS = { inferiorClip: true, slCap: true, slTrim: 2, ilTrim: 3, trimSd: 2, followDorsum: true, order: true, darkSd: 3, probCut: 0.99, smooth: true, sigma: 1, genio: true, shave: true, clean: true };
-const GENTLE = { thin: true, inferiorClip: true, slCap: true, slTrim: 2, ilTrim: 3, trimSd: 2, followDorsum: true, order: true, smooth: true, sigma: 1, genio: true, clean: true };
+const GENTLE = { thin: true, inferiorClip: true, slCap: true, slTrim: 2, ilTrim: 3, trimSd: 2, followDorsum: true, order: true, smooth: true, sigma: 1, genio: true, clean: true, slLayer: true, muscleSmooth: true, muscleSigma: 1, genioGap: true, unhook: true, onePiece: true };
 const u8 = (a) => Uint8Array.from(a.map(v => v ? 1 : 0));
 
 const eqInt = (a, golden, name) => {
@@ -71,11 +71,17 @@ test('followDorsum', () => {
   eqInt(P.followDorsum(L, post, dims), load('follow_dorsum'), 'follow_dorsum');
 });
 test('smoothLabels', () => eqInt(P.smoothLabels(L, dims, zooms, 1.0), load('smooth'), 'smooth'));
+test('slLayer', () => eqInt(P.slLayer(L, dims, zooms), load('sl_layer'), 'sl_layer'));
+test('genioGap', () => eqInt(P.genioGap(L, dims, zooms, 4.0), load('genio_gap'), 'genio_gap'));
+test('onePiece', () => eqInt(P.onePiece(Int32Array.from(load('one_piece_label').data), dims), load('one_piece'), 'one_piece'));
+test('unhook', () => eqInt(P.unhook(Int32Array.from(load('unhook_label').data), dims, zooms), load('unhook'), 'unhook'));
+test('smoothMuscles', () => eqInt(P.smoothMuscles(L, dims, zooms, 1.0), load('smooth_muscles'), 'smooth_muscles'));
 
 test('muscleBand and orderInflong match the reference', () => {
   const g = JSON.parse(readFileSync(join(G, 'muscle_band.json'), 'utf8'));
   for (const k of [2, 3]) P.muscleBand(img, L, dims, k, 2).forEach((v, j) => assert.ok(Math.abs(v - g[k][j]) < 1e-6 * Math.max(1, Math.abs(v))));
   eqInt(P.orderInflong(Int32Array.from(load('order_label').data), dims), load('order_inflong'), 'order_inflong');
+  eqInt(P.orderInflong(Int32Array.from(load('order_top_label').data), dims), load('order_inflong_top'), 'order_inflong_top');
   eqInt(P.genioRules(Int32Array.from(load('genio_label').data), dims, zooms), load('genio_rules'), 'genio_rules');
   const gf = load('genio_front_label');
   eqInt(P.genioRules(Int32Array.from(gf.data), gf.dims, zooms), load('genio_front'), 'genio_front');

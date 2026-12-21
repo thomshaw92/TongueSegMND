@@ -9,8 +9,9 @@ const LABEL_LUT = {
   I: [0, 1, 2, 3, 4], labels: ['bg', 'vertical', 'sup-long', 'inf-long', 'genioglossus'],
 };
 const MIDLINE_LUT = { R: [0, 255], G: [0, 255], B: [0, 255], A: [0, 255], I: [0, 1], labels: ['bg', 'midline'] };
-const GENTLE = { thin: true, keepFrac: 0.8, inferiorClip: true, slCap: true, slTrim: 2, ilTrim: 3, trimSd: 2, darkSd: 3, probCut: 0.99,
-  followDorsum: true, order: true, smooth: true, sigma: 1, genio: true, shave: true, clean: true, mirror: false,
+const GENTLE = { thin: true, keepFrac: 0.9, inferiorClip: true, slCap: true, slTrim: 2, ilTrim: 3, trimSd: 2, darkSd: 3, probCut: 0.99,
+  followDorsum: true, order: true, smooth: true, sigma: 2, genio: true, shave: true, clean: true, mirror: false,
+  slLayer: true, muscleSmooth: true, muscleSigma: 1, genioGap: true, unhook: true, onePiece: true,
   mvX: 0, mvY: 0, mvZ: 0, mvPitch: 0, mvYaw: 0, mvRoll: 0 };
 const TOGGLES = Object.keys(GENTLE).filter(k => typeof GENTLE[k] === 'boolean');
 const SLIDERS = Object.keys(GENTLE).filter(k => typeof GENTLE[k] === 'number'), MOVE = SLIDERS.filter(k => k.startsWith('mv'));
@@ -26,14 +27,15 @@ band across the top quarter of the tongue from the front of the palate; the air 
 labelled. Inferior longitudinal lies alongside the salivary glands and mylohyoid; the mylohyoid (the floor of the mouth) is
 not a tongue muscle.</p>`;
 const INFO = {
-  thin: `<p><b>Thin superior longitudinal</b> (on by default, keep 0.8; runs after the cap) keeps the share of superior longitudinal set by keep, nearest
+  thin: `<p><b>Thin superior longitudinal</b> (on by default, keep 0.9; runs after the cap) keeps the share of superior longitudinal set by keep, nearest
 the tongue surface, and gives the deeper superior longitudinal voxels to the nearest other muscle.</p>`,
   clip: '<p><b>Clip</b> (runs after thin) stops superior longitudinal wrapping under the tongue: none may sit below the lowest vertical voxel. Such voxels join the other muscles around them, and those touching no other muscle are removed.</p>',
   cap: `<p><b>Cap</b> (runs first) makes superior longitudinal cover the whole dorsum: wherever vertical reaches the top of the tongue,
 out to its edges, its top voxels become superior longitudinal at the cap's median thickness. With the confidence cut on, the cap runs
-again after it, as the cut can peel superior longitudinal off the top.</p>`,
+again after it, as the cut can peel superior longitudinal off the top. It runs again before the even layer and once more at the end.</p>`,
   trims: `<p><b>Trims</b> remove superior and inferior longitudinal voxels on the tongue's outer surface whose intensity is
-outside that muscle's own band (its median plus or minus the band's robust SDs, from its interior), up to the set number of layers; 0 turns a trim
+outside that muscle's own band (its median plus or minus the band's robust SDs, from its interior; for superior longitudinal, as
+the labels gave it, before the cap and thin), up to the set number of layers; 0 turns a trim
 off. The image is bias-corrected within the tongue first.</p>`,
   dark: `<p><b>Dark cut</b> removes tongue darker than the tongue's median minus the set robust SDs, where the dark region is
 thick (it survives an opening two voxels deep) and joins the outside; 0 turns it off.</p>`,
@@ -42,13 +44,30 @@ background included, so unsure tongue at the edge is removed (needs the probabil
 Smoothing comes after the dark and confidence cuts.</p>`,
   follow: `<p><b>Follow the dorsum</b>: each top-to-bottom column takes the labels from before the trim, stretched to the
 corrected outline, so the other muscles move down with the new top.</p>`,
-  order: `<p><b>No inferior longitudinal above superior longitudinal</b>: in each column, inferior longitudinal above the lowest
-superior longitudinal voxel joins the muscles around it.</p>`,
+  order: `<p><b>Inferior longitudinal kept low</b>: inferior longitudinal above the lowest superior longitudinal voxel of its
+column, or in the top quarter of its coronal slice's tongue, joins the muscles around it. Runs again after the stray
+pieces, before the cap and the even layer.</p>`,
   smooth: `<p><b>Smooth</b> blurs the outline by sigma (mm) and removes tongue where the outline weight is under half. It
 never adds tongue and never moves a voxel from one muscle to another.</p>`,
+  layer: `<p><b>Even layer</b> (on by default; after the clean and the cap) makes superior longitudinal an even layer under the
+dorsum it covers: inside vertical and superior longitudinal, voxels whose nearest point on the tongue surface is superior
+longitudinal facing up (less than 60 degrees from flat) become superior longitudinal down to the depth that keeps its volume,
+and vertical below. Its underside then follows the dorsum, without vertical teeth or steps. The steep back and sides are left
+alone.</p>`,
+  muscleSmooth: `<p><b>Smooth the boundaries between muscles</b> (on by default, sigma 1 mm; after the even layer) gives each tongue
+voxel the muscle with the largest Gaussian-weighted share of its neighbourhood, keeping its own on a tie. It never changes the
+outline. The clip and the cap then run once more, so no superior longitudinal sits under vertical and the dorsum stays covered.</p>`,
+  genioGap: `<p><b>Genioglossus only under vertical</b> (on by default; after the muscle smoothing): genioglossus within 4 mm of
+superior longitudinal becomes vertical, so vertical always lies between them.</p>`,
+  unhook: `<p><b>Vertical not hooked under genioglossus</b> (on by default; after genioglossus only under vertical): vertical
+below the genioglossus of its column (columns with none are left alone), farther from superior longitudinal than 1.25
+times the median depth of the vertical-genioglossus border, and nearer genioglossus than the rest of vertical becomes
+genioglossus, so vertical follows the genioglossus down to the base instead of tucking forward under it.</p>`,
+  onePiece: `<p><b>Each muscle in one piece</b> (on by default; the very last step): vertical, superior longitudinal and
+genioglossus keep their largest piece; smaller pieces join the muscles around them, so the outline stays.</p>`,
   genio: `<p><b>Genioglossus rules</b>: genioglossus may not form the side of the tongue or lie above vertical in its coronal
-slice, nor reach more than 4 mm in front of vertical or 11 mm in front of superior longitudinal in its sagittal slice
-(limits the hand-drawn maps never break). Such voxels are removed; any enclosed by tongue join the other muscles around them.</p>`,
+slice, nor reach more than 4 mm in front of vertical or 11 mm in front of superior longitudinal, or in front of both, in
+its sagittal slice. Such voxels are removed; any enclosed by tongue join the other muscles around them.</p>`,
   shave: `<p><b>Shave side</b> removes the outermost side voxel of vertical and superior longitudinal, which LATS draws about
 a voxel wider than raters; inferior longitudinal and genioglossus are left alone.</p>`,
   clean: `<p><b>Clean</b> gives pieces of vertical, superior longitudinal and genioglossus under a quarter of that muscle's
@@ -109,7 +128,7 @@ const STEPS = [
     info: ['move', 'cap', 'thin', 'clip', 'trims', 'dark', 'prob'].map(k => INFO[k]).join('') },
   { key: 'smooth', short: 'Smooth', title: 'Follow the dorsum and smooth', template: true,
     what: 'Check that the layers follow the corrected top of the tongue and that the edges are smooth.',
-    info: ['follow', 'order', 'smooth', 'genio', 'shave', 'clean', 'mirror'].map(k => INFO[k]).join('') },
+    info: ['follow', 'order', 'smooth', 'genio', 'shave', 'clean', 'mirror', 'layer', 'muscleSmooth', 'genioGap', 'unhook', 'onePiece'].map(k => INFO[k]).join('') },
   { key: 'midline', short: 'Midline', title: 'Check the midline', template: true,
     what: 'The white line should run down the middle of the tongue in the coronal and axial views. Shift it, or turn the dials, if it is off.',
     info: INFO.midline },

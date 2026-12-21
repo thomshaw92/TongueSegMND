@@ -127,7 +127,90 @@ export function tissueBand(image, labels, k = 1.5) {
   return [med - k * mad, med + k * mad];
 }
 
-export function thinSuplong(labels, dims, zooms, keepFrac = 0.8) {
+// Gradient along one axis, as numpy.gradient: central differences inside, one-sided at the two ends.
+function gradAxis(f, dims, axis, sp) {
+  const [, ny, nz] = dims, n = dims[axis], stride = axis === 0 ? ny * nz : axis === 1 ? nz : 1, out = new Float64Array(f.length);
+  for (let i = 0; i < f.length; i++) {
+    const c = axis === 0 ? Math.floor(i / (ny * nz)) : axis === 1 ? Math.floor(i / nz) % ny : i % nz;
+    out[i] = c === 0 ? (f[i + stride] - f[i]) / sp : c === n - 1 ? (f[i] - f[i - stride]) / sp : (f[i + stride] - f[i - stride]) / (2 * sp);
+  }
+  return out;
+}
+
+// Superior longitudinal as an even layer under the dorsum it covers: inside vertical and superior longitudinal, voxels
+// whose nearest tongue surface is superior longitudinal facing up (under maxDeg) become superior longitudinal down to the
+// depth that keeps its volume there, and vertical below. The back and sides are left alone.
+export function slLayer(labels, dims, zooms, maxDeg = 60) {
+  const N = labels.length, fg = Uint8Array.from(labels, v => (v > 0 ? 1 : 0)), er = erode6(fg, dims);
+  const surf = Uint8Array.from(fg, (v, i) => (v && !er[i] ? 1 : 0));
+  const sm = gaussianBlur(fg, dims, zooms.map(z => 1.5 / z)), g = [0, 1, 2].map(a => gradAxis(sm, dims, a, zooms[a]));
+  const c = Math.cos(maxDeg * Math.PI / 180), up = new Uint8Array(N);
+  let any = false;
+  for (let i = 0; i < N; i++) {
+    if (surf[i] && labels[i] === SUPLONG && -g[2][i] >= c * Math.sqrt(g[0][i] ** 2 + g[1][i] ** 2 + g[2][i] ** 2) + 1e-9) { up[i] = 1; any = true; }
+  }
+  if (!any) return Int32Array.from(labels);
+  const depth = edt(Uint8Array.from(surf, v => 1 - v), dims, zooms), dUp = edt(Uint8Array.from(up, v => 1 - v), dims, zooms);
+  const zone = new Uint8Array(N), inZone = [];
+  let n = 0;
+  for (let i = 0; i < N; i++) {
+    if ((labels[i] === VERTICAL || labels[i] === SUPLONG) && dUp[i] <= depth[i] + 1e-4) {
+      zone[i] = 1; inZone.push(depth[i]); if (labels[i] === SUPLONG) n++;
+    }
+  }
+  if (!n) return Int32Array.from(labels);
+  const t = Float32Array.from(inZone).sort()[n - 1], out = Int32Array.from(labels);
+  for (let i = 0; i < N; i++) if (zone[i]) out[i] = depth[i] <= t ? SUPLONG : VERTICAL;
+  return out;
+}
+
+// Genioglossus lies only under vertical: genioglossus within mm of superior longitudinal becomes vertical.
+export function genioGap(labels, dims, zooms, mm = 4.0) {
+  if (!labels.some(v => v === SUPLONG)) return Int32Array.from(labels);
+  const d = edt(Uint8Array.from(labels, v => (v === SUPLONG ? 0 : 1)), dims, zooms);
+  return Int32Array.from(labels, (v, i) => (v === GENIO && d[i] <= mm + 1e-3 ? VERTICAL : v));
+}
+
+// Vertical does not hook under genioglossus: vertical below the genioglossus of its column and farther from superior
+// longitudinal than k times the median distance of the vertical-genioglossus border becomes genioglossus; columns with
+// no genioglossus are left alone, and only voxels nearer genioglossus than the rest of vertical change.
+export function unhook(labels, dims, zooms, k = 1.25) {
+  const [nx, ny, nz] = dims, out = Int32Array.from(labels);
+  if (!labels.some(v => v === SUPLONG)) return out;
+  const nearV = dilate6(Uint8Array.from(labels, v => (v === VERTICAL ? 1 : 0)), dims), edge = [];
+  const d = edt(Uint8Array.from(labels, v => (v === SUPLONG ? 0 : 1)), dims, zooms);
+  for (let i = 0; i < labels.length; i++) if (labels[i] === GENIO && nearV[i]) edge.push(d[i]);
+  if (!edge.length) return out;
+  const thr = k * median(edge) + 1e-3, cand = new Uint8Array(labels.length);
+  for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++) {
+    const b = (x * ny + y) * nz;
+    let low = 0;   // 0 where the column has no genioglossus
+    for (let z = 0; z < nz; z++) if (labels[b + z] === GENIO) { low = z; break; }
+    for (let z = 0; z < low; z++) if (labels[b + z] === VERTICAL && d[b + z] > thr) cand[b + z] = 1;
+  }
+  const rest = Uint8Array.from(labels, (v, i) => (v === VERTICAL && !cand[i] ? 0 : 1));
+  if (!cand.some(v => v) || rest.every(v => v)) return out;
+  const toG = edt(Uint8Array.from(labels, v => (v === GENIO ? 0 : 1)), dims, zooms), toV = edt(rest, dims, zooms);
+  for (let i = 0; i < labels.length; i++) if (cand[i] && toG[i] < toV[i] - 1e-3) out[i] = GENIO;   // nearer genioglossus than the other vertical
+  return out;
+}
+
+// Smooths the boundaries between the muscles (the outline stays): a tongue voxel takes the muscle with the largest
+// Gaussian-weighted share of its neighbourhood, keeping its own on a tie.
+export function smoothMuscles(labels, dims, zooms, sigmaMm = 1.0) {
+  const out = Int32Array.from(labels);
+  if (!labels.some(v => v > 0)) return out;
+  const s = zooms.map(z => sigmaMm / z), w = LABELS.map(k => gaussianBlur(Uint8Array.from(labels, v => (v === k ? 1 : 0)), dims, s));
+  for (let i = 0; i < labels.length; i++) {
+    if (labels[i] <= 0) continue;
+    let b = 0;
+    for (let j = 1; j < LABELS.length; j++) if (w[j][i] > w[b][i]) b = j;
+    if (w[b][i] > w[Math.min(Math.max(labels[i], 1), LABELS.length) - 1][i] + 1e-9) out[i] = LABELS[b];
+  }
+  return out;
+}
+
+export function thinSuplong(labels, dims, zooms, keepFrac = 0.9) {
   const out = Int32Array.from(labels);
   const fg = new Uint8Array(out.length);
   for (let i = 0; i < out.length; i++) fg[i] = out[i] > 0 ? 1 : 0;
@@ -145,16 +228,32 @@ export function suplongInferiorClip(labels, dims) {
   const [nx, ny, nz] = dims;
   const out = Int32Array.from(labels);
   let zmin = Infinity;
-  for (let i = 0; i < out.length; i++) if (out[i] === VERTICAL) { const z = i % nz; if (z < zmin) zmin = z; }
+  const topV = new Int32Array(nx * ny).fill(-1);   // highest vertical voxel in each column
+  for (let i = 0; i < out.length; i++) if (out[i] === VERTICAL) { const z = i % nz, c = (i - z) / nz; if (z < zmin) zmin = z; if (z > topV[c]) topV[c] = z; }
   if (!isFinite(zmin)) return out;
   const below = new Uint8Array(out.length);
-  for (let i = 0; i < out.length; i++) { const z = i % nz; if (out[i] === SUPLONG && z < zmin) { below[i] = 1; out[i] = 0; } }
+  for (let i = 0; i < out.length; i++) { const z = i % nz; if (out[i] === SUPLONG && (z < zmin || z < topV[(i - z) / nz])) { below[i] = 1; out[i] = 0; } }
   return fillNearest(out, below, dims, SUPLONG);
 }
 
 // Superior longitudinal as a cap over the whole dorsum: wherever vertical tops a column, out to the edges, its top voxels
 // become superior longitudinal at the cap's median thickness.
-export function slCap(labels, dims) {
+// Columns whose top surface is steeper than maxDeg (the back or sides of the tongue): along x or y, the gentler of the
+// height steps to the two neighbouring tongue columns, in mm. top is -1 where a column has no tongue.
+export function steepColumns(top, dims, zooms, maxDeg = 60) {
+  const [nx, ny] = dims, lim = Math.tan(maxDeg * Math.PI / 180), steep = new Uint8Array(nx * ny);
+  for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++) {
+    const c = x * ny + y;
+    if (top[c] < 0) continue;
+    for (const [along, a, b] of [[0, x > 0 ? c - ny : -1, x < nx - 1 ? c + ny : -1], [1, y > 0 ? c - 1 : -1, y < ny - 1 ? c + 1 : -1]]) {
+      const s = [a, b].filter(d => d >= 0 && top[d] >= 0).map(d => Math.abs(top[c] - top[d]) * zooms[2] / zooms[along]);
+      if (s.length && Math.min(...s) > lim) steep[c] = 1;
+    }
+  }
+  return steep;
+}
+
+export function slCap(labels, dims, zooms = [1, 1, 1]) {
   const [nx, ny, nz] = dims, out = Int32Array.from(labels);
   const top = new Int32Array(nx * ny).fill(-1), tl = new Int32Array(nx * ny), cap = new Uint8Array(nx * ny);
   for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++) {
@@ -172,9 +271,13 @@ export function slCap(labels, dims) {
   if (!runs.length) return out;
   runs.sort((a, b) => a - b);
   const t = runs[Math.floor((runs.length - 1) / 2)];
+  let floor = Infinity;   // the cap never reaches below the lowest vertical voxel
+  for (let i = 0; i < labels.length; i++) if (labels[i] === VERTICAL && i % nz < floor) floor = i % nz;
+  if (!isFinite(floor)) floor = 0;
+  const steep = steepColumns(top, dims, zooms);
   for (let c = 0; c < nx * ny; c++) {
-    if (tl[c] !== VERTICAL) continue;
-    for (let z = Math.max(top[c] - t + 1, 0); z <= top[c]; z++) if (out[c * nz + z] === VERTICAL) out[c * nz + z] = SUPLONG;
+    if ((tl[c] !== VERTICAL && tl[c] !== GENIO) || steep[c]) continue;
+    for (let z = Math.max(top[c] - t + 1, floor); z <= top[c]; z++) if (out[c * nz + z] === VERTICAL || out[c * nz + z] === GENIO) out[c * nz + z] = SUPLONG;
   }
   return out;
 }
@@ -270,7 +373,7 @@ export function followDorsum(pre, post, dims) {
 }
 
 // Smooths the outline by removal only: tongue where the blurred outline is under half goes; the rest keeps its label.
-export function smoothLabels(labels, dims, zooms, sigmaMm = 1.0) {
+export function smoothLabels(labels, dims, zooms, sigmaMm = 2.0) {
   const outline = gaussianBlur(Uint8Array.from(labels, v => (v > 0 ? 1 : 0)), dims, zooms.map(z => sigmaMm / z));
   return Int32Array.from(labels, (v, i) => (outline[i] >= 0.5 ? v : 0));
 }
@@ -287,16 +390,36 @@ export function muscleBand(image, labels, dims, label, k = 2) {
   return [med - k * sd, med + k * sd];
 }
 
-// No inferior longitudinal above the lowest superior longitudinal voxel of its column; those join their neighbours.
+// No inferior longitudinal above the lowest superior longitudinal voxel of its column, or in the top quarter of its
+// coronal slice's tongue; those join their neighbours.
 export function orderInflong(labels, dims) {
   const [nx, ny, nz] = dims, out = Int32Array.from(labels), holes = new Uint8Array(labels.length);
+  const top = new Int32Array(ny).fill(nz - 1), bot = new Int32Array(ny);
+  for (let y = 0; y < ny; y++) {
+    let lo = nz, hi = -1;
+    for (let x = 0; x < nx; x++) for (let z = 0; z < nz; z++) if (labels[(x * ny + y) * nz + z] > 0) { if (z < lo) lo = z; if (z > hi) hi = z; }
+    if (hi >= 0) { top[y] = hi; bot[y] = lo; }
+  }
   for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++) {
-    const b = (x * ny + y) * nz;
+    const b = (x * ny + y) * nz, q = top[y] - 0.25 * (top[y] - bot[y]);
     let low = nz;
     for (let z = 0; z < nz; z++) if (labels[b + z] === SUPLONG) { low = z; break; }
-    for (let z = low + 1; z < nz; z++) if (labels[b + z] === INFLONG) { holes[b + z] = 1; out[b + z] = 0; }
+    for (let z = 0; z < nz; z++) if (labels[b + z] === INFLONG && (z > low || z > q)) { holes[b + z] = 1; out[b + z] = 0; }
   }
   return fillNearest(out, holes, dims, INFLONG);
+}
+
+// Vertical, superior longitudinal and genioglossus keep their largest piece; the rest joins the muscles around it.
+export function onePiece(labels, dims) {
+  const keep = Int32Array.from(labels), holes = new Uint8Array(labels.length);
+  let any = false;
+  for (const k of [VERTICAL, SUPLONG, GENIO]) {
+    const m = Uint8Array.from(labels, v => (v === k ? 1 : 0));
+    if (!m.some(v => v)) continue;
+    const big = majorCC(m, dims, 1.0, 0, true);
+    for (let i = 0; i < m.length; i++) if (m[i] && !big[i]) { keep[i] = 0; holes[i] = 1; any = true; }
+  }
+  return any ? fillNearest(keep, holes, dims) : Int32Array.from(labels);
 }
 
 export function largestPiece(labels, dims) {
@@ -354,7 +477,8 @@ export function genioRules(labels, dims, zooms) {
     const i = idx(x, y, z, ny, nz);
     if (labels[i] !== GENIO) continue;
     const side = x >= mid ? isFinite(right[y]) && (x - right[y]) * zooms[0] > 0.5 : isFinite(left[y]) && (left[y] - x) * zooms[0] > 0.5;
-    if (side || (isFinite(vz[y]) && z > vz[y]) || (isFinite(vy[x]) && (y - vy[x]) * zooms[1] > 4) || (isFinite(sy[x]) && (y - sy[x]) * zooms[1] > 11)) {
+    if (side || (isFinite(vz[y]) && z > vz[y]) || (isFinite(vy[x]) && (y - vy[x]) * zooms[1] > 4) || (isFinite(sy[x]) && (y - sy[x]) * zooms[1] > 11) ||
+      (isFinite(Math.max(vy[x], sy[x])) && y > Math.max(vy[x], sy[x]))) {
       bad[i] = 1; out[i] = 0; n++;
     }
   }
@@ -434,11 +558,11 @@ export function runPipeline(labels, image, dims, zooms, steps, tongueProb = null
     [labels, tongueProb] = moveVolumes([labels, tongueProb], dims, zooms, moveRotation(deg), mm, tongueCentre(labels, dims, zooms));
   }
   let out = Int32Array.from(labels);
-  if (steps.slCap) out = slCap(out, dims);
-  if (steps.thin) out = thinSuplong(out, dims, zooms, steps.keepFrac ?? 0.8);
+  if (steps.slCap) out = slCap(out, dims, zooms);
+  if (steps.thin) out = thinSuplong(out, dims, zooms, steps.keepFrac ?? 0.9);
   if (steps.inferiorClip) out = suplongInferiorClip(out, dims);
   const pre = Int32Array.from(out), k = steps.trimSd ?? 2;
-  if (steps.slTrim) out = surfaceTrim(out, image, dims, ...muscleBand(image, out, dims, SUPLONG, k), steps.slTrim, [SUPLONG]);
+  if (steps.slTrim) out = surfaceTrim(out, image, dims, ...muscleBand(image, labels, dims, SUPLONG, k), steps.slTrim, [SUPLONG]);   // band from the labels as given
   if (steps.followDorsum) out = followDorsum(pre, out, dims);
   if (steps.ilTrim) out = surfaceTrim(out, image, dims, ...muscleBand(image, out, dims, INFLONG, k), steps.ilTrim, [INFLONG]);
   if (steps.order) out = orderInflong(out, dims);
@@ -446,13 +570,22 @@ export function runPipeline(labels, image, dims, zooms, steps, tongueProb = null
   if (steps.probCut && tongueProb) {
     const unsure = Uint8Array.from(out, (v, k) => (v > 0 && tongueProb[k] < steps.probCut ? 1 : 0));
     out = fillNearest(Int32Array.from(out, (v, k) => (unsure[k] ? 0 : v)), unsure, dims, -1, true);
-    if (steps.slCap) out = slCap(out, dims);
+    if (steps.slCap) out = slCap(out, dims, zooms);
   }
-  if (steps.smooth) out = smoothLabels(out, dims, zooms, steps.sigma ?? 1);
+  if (steps.smooth) out = smoothLabels(out, dims, zooms, steps.sigma ?? 2);
   if (steps.genio) out = genioRules(out, dims, zooms);
   if (steps.shave) out = shaveSide(out, dims);
   if (steps.clean) out = largestPiece(cleanLabels(out, dims, zooms), dims);
   if (steps.mirror && mirror && tongueProb) out = largestPiece(cleanLabels(mirrorCut(out, dims, zooms, mirror.affine, mirror, tongueProb), dims, zooms), dims);
+  if (steps.order) out = orderInflong(out, dims);
+  if (steps.slCap) out = slCap(out, dims, zooms);
+  if (steps.slLayer) out = slLayer(out, dims, zooms);
+  if (steps.muscleSmooth) out = smoothMuscles(out, dims, zooms, steps.muscleSigma ?? 1);
+  if (steps.genioGap) out = genioGap(out, dims, zooms);
+  if (steps.unhook) out = unhook(out, dims, zooms);
+  if (steps.inferiorClip) out = suplongInferiorClip(out, dims);
+  if (steps.slCap) out = slCap(out, dims, zooms);   // last, so the finished labels cover the dorsum
+  if (steps.onePiece) out = onePiece(out, dims);
   return out;
 }
 

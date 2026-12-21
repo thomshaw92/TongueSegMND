@@ -98,3 +98,33 @@ def test_a_reapply_clears_the_top_level_and_keeps_the_qa_labels(tmp_path, monkey
     _reapplied(out, _fake_run(tmp_path, name="bands_src"))
     write_applied(cfg, read)
     assert (out / "details/sst/qa_labels.nii.gz").read_bytes() == cfg.qa_labels.read_bytes()
+
+
+def test_refix_reruns_the_template_fixes_without_a_qa_record(tmp_path, monkeypatch):
+    import json
+
+    import nibabel as nib
+    import numpy as np
+    cfg = _finished_run(tmp_path)
+    out, sd = cfg.output_prefix, cfg.output_prefix / "details/sst"
+    calls = []
+
+    def fake_autofix(labels, image, output_dir, *settings):
+        calls.append((labels, image, output_dir, settings))
+        nib.save(nib.Nifti1Image(np.full((4, 4, 4), 2, np.uint8), np.eye(4)), sd / "sst_seg_autofix.nii.gz")
+
+    monkeypatch.setattr("lats.nodes.autofix._autofix", fake_autofix)
+    nib.save(nib.Nifti1Image(np.ones((4, 4, 4), np.uint8), np.eye(4)), sd / "sst_seg_autofix.nii.gz")
+    refix = dataclasses.replace(cfg, qa_labels=sd / "sst_seg_autofix.nii.gz")
+    run = json.loads((out / "details/lats_run.json").read_text())
+    (out / "details/lats_run.json").write_text(json.dumps({**run, "prob_cut": 0.5}))
+    with pytest.raises(ValueError, match="prob_cut"):
+        prepare_reapply(refix, refix=True)
+    assert not calls, "nothing is refixed when the settings differ from the run's"
+    (out / "details/lats_run.json").write_text(json.dumps(run))
+    assert prepare_reapply(refix, refix=True)["bands"] == []
+    labels, image, output_dir, settings = calls[0]
+    assert labels.endswith("sst/sst_seg.nii.gz") and image.endswith("sst/T_template0.nii.gz") and output_dir == str(sd)
+    assert settings[3].endswith("sst/sst_seg_tongue_prob.nii.gz"), "without the probability maps, the saved tongue probability"
+    assert (out / "details/pre_qa/stats/volumes.csv").is_file() and not (out / "details/qa_applied.json").exists()
+    assert (np.asanyarray(nib.load(sd / "sst_seg_autofix.nii.gz").dataobj) == 2).all()

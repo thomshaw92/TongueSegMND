@@ -8,7 +8,7 @@ import pytest
 
 from lats.config import LatsConfig, Timepoint
 from lats.flags import template_labels, write_flags
-from lats.nodes.autofix import INFLONG, VERTICAL, _autofix, _fix_session, autofix, clip_suplong, dark_cut, drop_pieces, genio_rules, shave_side, largest_piece, order_inflong, sl_cap, smooth
+from lats.nodes.autofix import INFLONG, VERTICAL, _autofix, _fix_session, autofix, clip_suplong, dark_cut, drop_pieces, genio_rules, shave_side, largest_piece, order_inflong, sl_cap, sl_layer, smooth, smooth_muscles, genio_gap, unhook, one_piece, GENIO, SUPLONG
 
 
 def tongue():
@@ -99,7 +99,7 @@ def test_node_works_in_any_voxel_order(tmp_path, monkeypatch):
         nib.save(nib.Nifti1Image(flip(img).astype(np.float32), aff), str(d / "i.nii.gz"))
         outs.append(back(np.asanyarray(nib.load(_autofix(str(d / "l.nii.gz"), str(d / "i.nii.gz"), str(d))).dataobj)))
         r = json.loads((d / "autofix.json").read_text())
-        assert r["changed"]["genio"] > 0 and r["settings"]["smooth"] == "outline only"
+        assert r["changed"]["cap"] > 0 and r["settings"]["smooth"] == "outline only", "genioglossus on top is capped"
     assert (outs[0] == outs[1]).all()
 
 
@@ -191,6 +191,15 @@ def test_no_inferior_longitudinal_above_superior_longitudinal():
     assert (out[5:8, 14:18, 15] == 2).all() and (out[5:8, 6:12, 5:9] == 3).all()
 
 
+def test_no_inferior_longitudinal_in_the_top_quarter_of_its_coronal_slice():
+    lab = tongue()
+    lab[16:19, 6:9, 14:16] = 1      # no superior longitudinal over these columns
+    lab[16:19, 6:9, 13:16] = 3      # inferior longitudinal climbing to the top (tongue z 4 to 15, top quarter above 12.25)
+    out = order_inflong(lab)
+    assert not (out[16:19, 6:9, 13:16] == 3).any() and (out[16:19, 6:12, 5:9] == 3).all()
+    assert ((out > 0) == (lab > 0)).all()
+
+
 def test_confidence_cut_drops_only_unsure_tongue(tmp_path, monkeypatch):
     lab = tongue()
     lab[8:16, 8:16, 16:19] = 2
@@ -199,13 +208,23 @@ def test_confidence_cut_drops_only_unsure_tongue(tmp_path, monkeypatch):
     tp[8:16, 8:16, 16:19] = 0.5
     kept, _ = autofix(lab, img, (1, 1, 1), tongue_prob=tp)
     cut, changed = autofix(lab, img, (1, 1, 1), tongue_prob=tp, prob_cut=0.99)
-    assert kept[10:14, 10:14, 18].all() and not cut[8:16, 8:16, 18].any(), "lump kept without the cut, gone with it"
-    assert changed["prob_cut"] > 0 and ((cut[:, :, :16] > 0) == (kept[:, :, :16] > 0)).all(), "confident tongue kept"
+    assert kept[10:14, 10:14, 17].all() and not cut[8:16, 8:16, 17:].any(), "lump kept without the cut (2 mm smoothing rounds its top), gone with it"
+    assert changed["prob_cut"] > 0 and ((cut[:, :, :15] > 0) == (kept[:, :, :15] > 0)).all(), \
+        "confident tongue kept (the layer under the lump is rounded again by the 2 mm smoothing once the lump is gone)"
     monkeypatch.setattr("lats.nodes.autofix._tongue_n4", lambda path, labels, d: np.asanyarray(nib.load(path).dataobj).astype(np.float32))
     nib.save(nib.Nifti1Image(lab.astype(np.uint8), np.eye(4)), str(tmp_path / "l.nii.gz"))
     nib.save(nib.Nifti1Image(img.astype(np.float32), np.eye(4)), str(tmp_path / "i.nii.gz"))
     with pytest.raises(ValueError, match="probabilities"):
         _autofix(str(tmp_path / "l.nii.gz"), str(tmp_path / "i.nii.gz"), str(tmp_path), prob_cut=0.99)
+    p4 = np.stack([1 - tp, tp], -1).astype(np.float32)
+    nib.save(nib.Nifti1Image(p4, np.eye(4)), str(tmp_path / "p4.nii.gz"))
+    nib.save(nib.Nifti1Image(tp.astype(np.float32), np.eye(4)), str(tmp_path / "p3.nii.gz"))
+    runs = []
+    for p in ("p4", "p3"):
+        d = tmp_path / p
+        _autofix(str(tmp_path / "l.nii.gz"), str(tmp_path / "i.nii.gz"), str(d), probs=str(tmp_path / f"{p}.nii.gz"), prob_cut=0.99)
+        runs.append(np.asanyarray(nib.load(d / "sst_seg_autofix.nii.gz").dataobj))
+    assert (runs[0] == runs[1]).all(), "the saved tongue probability gives the same labels as the probability maps"
 
 
 def test_genioglossus_rules_remove_it_from_the_side_and_top_only():
@@ -258,9 +277,9 @@ def test_autofix_equals_the_qa_app_reference():
     ref = Path(__file__).resolve().parents[1] / "postproc-qa" / "reference"
     sys.path.insert(0, str(ref))
     import postproc_ref as R
-    steps = {"sl_cap": True, "thin": True, "keep_frac": 0.8, "inferior_clip": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
-             "order": True, "dark_sd": 3.0, "prob_cut": 0.99, "smooth": True, "sigma": 1.0, "genio": True,
-             "shave": True, "clean": True}
+    steps = {"sl_cap": True, "thin": True, "keep_frac": 0.9, "inferior_clip": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
+             "order": True, "dark_sd": 3.0, "prob_cut": 0.99, "smooth": True, "sigma": 2.0, "genio": True,
+             "shave": True, "clean": True, "sl_layer": True, "muscle_smooth": True, "muscle_sigma": 1.0, "genio_gap": True, "unhook": True, "one_piece": True}
     zooms, rng = (1.0, 0.8, 1.2), np.random.default_rng(0)
     for lab in (tongue(), tongue()[:, :, 3:]):
         img = 0.3 + 0.7 * (lab > 0) + 0.05 * rng.standard_normal(lab.shape)
@@ -303,7 +322,85 @@ def test_the_cap_is_restored_after_the_probability_cut_as_in_the_qa_app():
     patch = out[10:13, 10:13]
     top = np.take_along_axis(patch, (patch.shape[2] - 1 - np.argmax(patch[..., ::-1] > 0, 2))[..., None], 2)
     assert changed["prob_cut"] > 0 and changed["cap_after_cut"] > 0 and (top == 2).all(), "superior longitudinal back on top"
-    steps = {"sl_cap": True, "thin": True, "keep_frac": 0.8, "inferior_clip": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
-             "order": True, "dark_sd": 3.0, "prob_cut": 0.99, "smooth": True, "sigma": 1.0, "genio": True,
-             "shave": True, "clean": True}
+    steps = {"sl_cap": True, "thin": True, "keep_frac": 0.9, "inferior_clip": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
+             "order": True, "dark_sd": 3.0, "prob_cut": 0.99, "smooth": True, "sigma": 2.0, "genio": True,
+             "shave": True, "clean": True, "sl_layer": True, "muscle_smooth": True, "genio_gap": True, "unhook": True, "one_piece": True}
     assert (R.run_pipeline(lab.astype(np.int32), img, (1, 1, 1), steps, tongue_prob=prob) == out).all()
+
+
+def test_cap_never_reaches_below_the_lowest_vertical_voxel():
+    lab = np.zeros((20, 10, 20), np.int16)
+    lab[2:12, 2:8, 10:16] = 1          # vertical, lowest voxel at z 10
+    lab[2:12, 2:8, 16:18] = 2          # a superior longitudinal cap 2 voxels thick
+    lab[12:16, 2:8, 2:7] = 4           # genioglossus topping its columns at z 6, below all vertical
+    lab[2:7, 2:8, 17] = 1              # vertical on top in half the columns, so the cap has work to do
+    out = sl_cap(lab)
+    assert not ((out == 2) & (np.arange(20) < 10)).any(), "no superior longitudinal below the lowest vertical voxel"
+    assert (out[12:16, 2:8, 2:7] == 4).all(), "low genioglossus left alone"
+    assert (out[2:7, 2:8, 17] == 2).all(), "vertical-topped columns still capped"
+
+
+def test_cap_leaves_steep_back_and_sides_alone():
+    lab = np.zeros((14, 30, 24), np.int16)
+    lab[2:12, 2:18, 4:16] = 1                       # vertical body, flat top at z 15
+    lab[2:12, 2:10, 16:18] = 2                      # cap over the front half
+    lab[2:12, 10:18, 16:18] = 4                     # genioglossus on the flat dorsum behind it
+    for y in range(18, 26):                         # a steep back: each column 2 voxels lower (63 degrees)
+        lab[2:12, y, 4:max(4, 17 - 2 * (y - 17))] = 4
+    out = sl_cap(lab, (1.0, 1.0, 1.0))
+    assert (out[2:12, 10:17, 17] == 2).all(), "genioglossus on the flat dorsum is capped"
+    back = out[2:12, 19:25]
+    assert not (back == 2).any(), "the steep back is not capped"
+    assert (sl_cap(lab, (1.0, 2.5, 1.0))[2:12, 19:25] == 2).any(), "with wider columns the same steps are under 60 degrees and capped"
+
+
+def test_even_layer_fills_vertical_teeth_and_keeps_the_superior_longitudinal_volume():
+    lab = np.zeros((24, 24, 20), np.int16)
+    lab[2:22, 2:22, 2:14] = 1
+    lab[2:22, 2:22, 10:14] = 2                      # a 4-voxel superior longitudinal layer on a flat dorsum
+    lab[7:9, 2:22, 10:13] = 1                       # a vertical tooth up into it, 2 voxels wide
+    lab[12:15, 2:22, 8:10] = 2                      # and superior longitudinal hanging 2 voxels deeper elsewhere
+    out = sl_layer(lab, (1.0, 1.0, 1.0))
+    assert ((out > 0) == (lab > 0)).all(), "never adds or removes tongue"
+    assert abs(int((out == 2).sum()) / int((lab == 2).sum()) - 1) < 0.03, "keeps the volume (up to ties at the depth)"
+    depth = [np.count_nonzero(out[x, y, 2:14] == 2) for x in range(7, 17) for y in range(7, 17)]
+    assert min(depth) == max(depth) == 4, "one even depth under the flat dorsum: no tooth, no hanging patch"
+
+
+def test_muscle_smoothing_keeps_the_outline_and_absorbs_specks():
+    lab = tongue()
+    lab[11, 9, 8] = 1                               # a vertical speck inside genioglossus
+    out = smooth_muscles(lab, (1.0, 1.0, 1.0))
+    assert ((out > 0) == (lab > 0)).all(), "the outline stays"
+    assert out[11, 9, 8] == 4 and set(np.unique(out[lab > 0])) == {1, 2, 3, 4}, "the speck goes, every muscle stays"
+
+
+def test_genioglossus_only_under_vertical():
+    lab = np.zeros((12, 12, 20), np.int16)
+    lab[2:10, 2:10, 2:18] = 1
+    lab[2:10, 2:10, 15:18] = 2                      # superior longitudinal on top
+    lab[4:8, 4:8, 3:15] = 4                         # genioglossus reaching up to touch it
+    out = genio_gap(lab, (1.0, 1.0, 1.0))
+    assert (out[4:8, 4:8, 11:15] == 1).all(), "genioglossus within 4 mm of superior longitudinal becomes vertical"
+    assert (out[4:8, 4:8, 3:11] == 4).all() and ((out > 0) == (lab > 0)).all(), "the rest stays, the outline stays"
+
+
+def test_vertical_hooking_under_genioglossus_becomes_genioglossus():
+    lab = np.zeros((12, 20, 24), np.int16)
+    lab[2:10, 2:18, 2:22] = 1
+    lab[2:10, 2:18, 19:22] = 2                      # superior longitudinal on top
+    lab[2:10, 2:9, 8:14] = 4                        # genioglossus in front; vertical above, below and behind it
+    out = unhook(lab, (1.0, 1.0, 1.0))
+    assert (out[2:10, 2, 7] == 4).all() and (out[2:10, 3, 5] == 4).all(), "vertical tucked under the front of genioglossus joins it"
+    assert (out[2:10, 8, 2] == 1).all() and (out[2:10, 7, 3] == 1).all(), "vertical nearer the vertical behind stays: the edge curves"
+    assert (out[2:10, 9:18, :] == lab[2:10, 9:18, :]).all(), "vertical behind genioglossus, in columns with none, stays"
+    assert (out[2:10, 2:9, 14:19] == 1).all() and ((out > 0) == (lab > 0)).all(), "vertical above stays, the outline stays"
+
+
+def test_each_muscle_ends_in_one_piece():
+    lab = tongue()
+    lab[12, 15, 10] = 2                             # a superior longitudinal speck inside vertical
+    lab[6, 16, 12] = 4                              # a genioglossus speck
+    out = one_piece(lab)
+    assert out[12, 15, 10] == 1 and out[6, 16, 12] == 1, "specks join the muscle around them"
+    assert ((out > 0) == (lab > 0)).all() and (out[lab == 2] == 2).sum() == (lab == 2).sum() - 1
