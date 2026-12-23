@@ -47,6 +47,9 @@
       </div>
 
       <div class="stepbody" data-step="surface">
+        <div id="darkPrompt" class="anchor flag" hidden><span id="darkShareV"></span>% of the tongue is in thick dark areas at its edge, 2 SD
+          below the tongue's median on the template. Apply the dark cut measured on the template?
+          <div class="row"><button id="darkYes3">Yes, 3 SD</button><button id="darkYes2">Yes, 2 SD</button><button id="darkNo">No</button></div></div>
         <div class="ctlrow"><b>Move the segmentation</b><button class="info small" data-info="move">i</button></div>
         <div class="sub-ctrl">right (+) or left (-) <input type="range" id="mvX" min="-5" max="5" step="1" value="0"> <span id="mvXV">0</span> mm</div>
         <div class="sub-ctrl">forward (+) or back (-) <input type="range" id="mvY" min="-5" max="5" step="1" value="0"> <span id="mvYV">0</span> mm</div>
@@ -71,6 +74,7 @@
         <div class="sub-ctrl">trim inferior longitudinal, layers <input type="range" id="ilTrim" min="0" max="6" step="1" value="3"> <span id="ilTrimV">3</span></div>
         <div class="sub-ctrl">band, robust SD <input type="range" id="trimSd" min="1" max="3" step="0.25" value="2"> <span id="trimSdV">2</span></div>
         <div class="sub-ctrl">dark cut, robust SD (0 off) <input type="range" id="darkSd" min="0" max="5" step="0.5" value="3"> <span id="darkSdV">3</span><button class="info small" data-info="dark">i</button></div>
+        <div class="sub-ctrl"><label class="ctl"><input type="checkbox" id="darkOnTemplate"> dark cut measured on the template itself</label></div>
         <div class="sub-ctrl">confidence cut (0 off) <input type="range" id="probCut" min="0" max="0.99" step="0.01" value="0.99"> <span id="probCutV">0.99</span><button class="info small" data-info="prob">i</button></div>
       </div>
 

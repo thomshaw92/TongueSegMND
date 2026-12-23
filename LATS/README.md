@@ -31,7 +31,8 @@ under the dataset's own IDs. They remain CC0; the code licence does not cover th
    - trims superior and inferior longitudinal surface voxels outside each muscle's own intensity band, superior
      longitudinal's measured before the cap (`--sl-trim-layers`, `--il-trim-layers`, `--trim-sd`);
    - moves inferior longitudinal that lies above superior longitudinal or in the top quarter of its coronal slice;
-   - removes thick dark tongue joined to the outside (`--dark-sd`);
+   - removes thick dark tongue joined to the outside (`--dark-sd`), measured on the bias-corrected SST, or on the SST
+     itself with `--dark-on template`, where a dark front or base stays dark;
    - drops tongue below the tongue probability set by `--prob-cut` (0.99; 0 turns this off; the atlas step's
      probability with `--prior-refine`), then restores the superior longitudinal cap;
    - smooths the outline by 2 mm, removing voxels only, so no voxel changes muscle;
@@ -75,7 +76,7 @@ lats -o out/ --container tongue-seg:amd64 ses-01_T1w.nii.gz ses-02_T1w.nii.gz
 lats -o out/ --runtime native --pipeline /path/to/run_tongue_pipeline.py --prior-refine --atlas-dir atlas-assets ses-01_T1w.nii.gz ses-02_T1w.nii.gz
 ```
 
-Give one image per session, in acquisition order. Main flags: `--container`, `--pipeline`, `-R/--runtime`, `-M/--modality`, `-n/--n4`, `--denoise`, `--prior-refine`, `--no-autofix`, `--sl-trim-layers`, `--il-trim-layers`, `--trim-sd`, `--prob-cut`, `--dark-sd`, `--no-side-shave`, `--atlas-dir`, `-c/--plugin`, `-j/--n-procs`, `--no-jacobian`, `--no-shape`, `--no-qc`, `-b/--keep-tmp`, `--overwrite`, `--dry-run`, `--check-deps`.
+Give one image per session, in acquisition order. Main flags: `--container`, `--pipeline`, `-R/--runtime`, `-M/--modality`, `-n/--n4`, `--denoise`, `--prior-refine`, `--no-autofix`, `--sl-trim-layers`, `--il-trim-layers`, `--trim-sd`, `--prob-cut`, `--dark-sd`, `--dark-on`, `--no-side-shave`, `--atlas-dir`, `-c/--plugin`, `-j/--n-procs`, `--no-jacobian`, `--no-shape`, `--no-qc`, `-b/--keep-tmp`, `--overwrite`, `--dry-run`, `--check-deps`.
 
 ## Outputs
 
@@ -101,7 +102,8 @@ session.
   or more sessions, a session whose tongue is shifted more than 5 mm or rotated more than 2.25 degrees from the
   template, or whose mean warp exceeds 2 mm, is flagged `position_tpNN`: its tongue or jaw position may differ from the
   other sessions.
-- `<run>_flags.json`: provisional checks of the run.
+- `<run>_flags.json`: provisional checks of the run. `dark_tongue` marks a run where the dark cut at 2 SD, measured on
+  the SST itself, would remove more than 5% of the final tongue (`dark_tongue_pct`); the QA app offers that cut.
 - `<run>_template.nii.gz` and `<run>_template_labels.nii.gz`: the template and its final labels.
 - `sub-X_ses-Y_labels.nii.gz`: the labels in each session's native space.
 - `qc/sub-X_ses-Y.png`: a QC montage per session.

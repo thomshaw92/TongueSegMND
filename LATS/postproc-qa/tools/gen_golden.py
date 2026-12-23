@@ -121,6 +121,8 @@ dump("dark_label", DL); dump("dark_image", DI)
 dc = R.dark_cut(DL, DI, 3.0)
 dump("dark_cut", dc)
 assert (dc[9:15, 8:16, 21:27] == 0).mean() > 0.3 and (dc[DL == 1] == 1).mean() > 0.99, "the cut acts on the lump, ball kept"
+dump("dark_share", np.array([R.dark_share(DL, DI, 2.0)]))
+assert 0 < R.dark_share(DL, DI, 2.0) < 100
 TP = np.where(L > 0, 1.0, 0.0)
 TP[(L > 0) & (np.arange(NX)[:, None, None] < 7)] = 0.5
 TP[10:13, 12:15, :][(L[10:13, 12:15, :] == R.SUPLONG) & (np.arange(NZ) > NZ // 2)] = 0.5
@@ -146,6 +148,14 @@ dump("pipeline_gentle", R.run_pipeline(L, img, ZOOMS, {
 cuts = R.run_pipeline(L, img, ZOOMS, {"inferior_clip": True, "sl_cap": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
                                      "order": True, "dark_sd": 3.0, "prob_cut": 0.99, "smooth": True, "sigma": 1.0, "genio": True, "shave": True, "clean": True}, TP)
 dump("pipeline_cuts", cuts)
+DT = img.copy()
+DT[(L > 0) & (np.indices(L.shape)[1] > NY * 0.65)] = 0.35
+dump("dark_template", DT)
+cuts_t = R.run_pipeline(L, img, ZOOMS, {"inferior_clip": True, "sl_cap": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
+                                       "order": True, "dark_sd": 3.0, "dark_on_template": True, "prob_cut": 0.99, "smooth": True, "sigma": 1.0, "genio": True,
+                                       "shave": True, "clean": True}, TP, dark_image=DT)
+dump("pipeline_dark_template", cuts_t)
+assert (cuts_t > 0).sum() < (cuts > 0).sum(), "the dark cut on the template removes the dark front"
 MV = {"move_mm": [1, -2, 1], "move_deg": [3, -4, 2]}
 moved, moved_p = R.move_volumes([L, TP], ZOOMS, R.move_rotation(MV["move_deg"]), MV["move_mm"], R.tongue_centre(L, ZOOMS))
 dump("move_label", moved)

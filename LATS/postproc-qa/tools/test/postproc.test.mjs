@@ -95,6 +95,13 @@ test('darkCut and the confidence cut match the reference', () => {
   eqInt(P.shaveSide(L, dims), load('shave_side'), 'shave_side');
   eqInt(P.runPipeline(L, img, dims, zooms, CUTS, Float64Array.from(load('tongue_prob').data)), load('pipeline_cuts'), 'pipeline_cuts');
 });
+test('darkShare and the dark cut measured on the template match the reference', () => {
+  const dl = load('dark_label'), share = P.darkShare(Int32Array.from(dl.data), Float64Array.from(load('dark_image').data), dl.dims, 2);
+  assert.ok(Math.abs(share - load('dark_share').data[0]) < 0.011, `darkShare ${share} vs ${load('dark_share').data[0]}`);
+  const tp = Float64Array.from(load('tongue_prob').data), dt = Float32Array.from(load('dark_template').data);
+  eqInt(P.runPipeline(L, img, dims, zooms, { ...CUTS, darkOnTemplate: true }, tp, null, dt), load('pipeline_dark_template'), 'pipeline_dark_template');
+  eqInt(P.runPipeline(L, img, dims, zooms, CUTS, tp, null, dt), load('pipeline_cuts'), 'the template is ignored unless darkOnTemplate');
+});
 test('the move matches the reference, and the pipeline with it', () => {
   const tp = Float64Array.from(load('tongue_prob').data), deg = [3, -4, 2], mm = [1, -2, 1];
   const [m, mp] = P.moveVolumes([L, tp], dims, zooms, P.moveRotation(deg), mm, P.tongueCentre(L, dims, zooms));

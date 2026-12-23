@@ -105,6 +105,9 @@ def _build_parser() -> argparse.ArgumentParser:
     pri.add_argument("--dark-sd", type=float, default=3.0,
                      help="remove thick dark tongue joined to the outside, below the tongue median minus this many robust "
                           "SDs (default 3; 0 turns it off)")
+    pri.add_argument("--dark-on", choices=("n4", "template"), default="n4",
+                     help="image the dark cut measures: n4, the template bias-corrected within the tongue (default), or "
+                          "template, the template itself, where a dark front or base stays dark instead of being evened out")
     pri.add_argument("--no-side-shave", dest="side_shave", action="store_false",
                      help="keep the outermost side voxel of vertical and superior longitudinal (removed by default)")
     pri.add_argument("--atlas-dir", type=Path,
@@ -122,7 +125,8 @@ def _build_parser() -> argparse.ArgumentParser:
     qa.add_argument("--refix", action="store_true",
                     help="runs the template's automatic fixes again with this LATS on the finished run in -o and maps "
                          "them to the sessions, reusing its template and registrations (for runs made before the fixes "
-                         "changed); the original run's outputs are kept in details/pre_qa/ as with --qa-labels")
+                         "changed); the original run's outputs are kept in details/pre_qa/ as with --qa-labels. The fix "
+                         "settings must match the original run's, except --dark-sd and --dark-on")
     lat = p.add_argument_group("lateralisation")
     lat.add_argument("--midline-label", type=int, default=4,
                      help="label whose centroid defines the midline "
@@ -207,6 +211,7 @@ def _config_from_args(args) -> LatsConfig:
         trim_sd=args.trim_sd,
         prob_cut=args.prob_cut,
         dark_sd=args.dark_sd,
+        dark_on=args.dark_on,
         side_shave=args.side_shave,
         # absolute, because Nipype runs each node in its own working directory
         atlas_dir=args.atlas_dir.resolve() if args.atlas_dir else None,

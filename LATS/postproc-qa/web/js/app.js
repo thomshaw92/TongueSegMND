@@ -1,5 +1,5 @@
 import { readNifti, writeNiftiLabels, gunzipIfNeeded, sameAffine } from './nifti.js';
-import { runPipeline, largestPiece, moveRotation, moveVolumes, tongueCentre, qcMetrics, midlinePlane, adjustPlane, lateralCounts, planeMask, shapeChecks, SHAPE_FLAGS, rasOrder, toRas, fromRas } from './postproc.js';
+import { runPipeline, darkShare, largestPiece, moveRotation, moveVolumes, tongueCentre, qcMetrics, midlinePlane, adjustPlane, lateralCounts, planeMask, shapeChecks, SHAPE_FLAGS, rasOrder, toRas, fromRas } from './postproc.js';
 import * as Q from './qa.js';
 import { brushVoxels, applyTool, artefactFill } from './edit.js';
 
@@ -9,10 +9,11 @@ const LABEL_LUT = {
   I: [0, 1, 2, 3, 4], labels: ['bg', 'vertical', 'sup-long', 'inf-long', 'genioglossus'],
 };
 const MIDLINE_LUT = { R: [0, 255], G: [0, 255], B: [0, 255], A: [0, 255], I: [0, 1], labels: ['bg', 'midline'] };
-const GENTLE = { thin: true, keepFrac: 0.9, inferiorClip: true, slCap: true, slTrim: 2, ilTrim: 3, trimSd: 2, darkSd: 3, probCut: 0.99,
+const GENTLE = { thin: true, keepFrac: 0.9, inferiorClip: true, slCap: true, slTrim: 2, ilTrim: 3, trimSd: 2, darkSd: 3, darkOnTemplate: false, probCut: 0.99,
   followDorsum: true, order: true, smooth: true, sigma: 2, genio: true, shave: true, clean: true, mirror: false,
   slLayer: true, muscleSmooth: true, muscleSigma: 1, genioGap: true, unhook: true, onePiece: true,
   mvX: 0, mvY: 0, mvZ: 0, mvPitch: 0, mvYaw: 0, mvRoll: 0 };
+const DARK_PROMPT_PCT = 5;
 const TOGGLES = Object.keys(GENTLE).filter(k => typeof GENTLE[k] === 'boolean');
 const SLIDERS = Object.keys(GENTLE).filter(k => typeof GENTLE[k] === 'number'), MOVE = SLIDERS.filter(k => k.startsWith('mv'));
 const ML_SLIDERS = ['mlShift', 'mlYaw', 'mlRoll'];
@@ -38,7 +39,10 @@ outside that muscle's own band (its median plus or minus the band's robust SDs, 
 the labels gave it, before the cap and thin), up to the set number of layers; 0 turns a trim
 off. The image is bias-corrected within the tongue first.</p>`,
   dark: `<p><b>Dark cut</b> removes tongue darker than the tongue's median minus the set robust SDs, where the dark region is
-thick (it survives an opening two voxels deep) and joins the outside; 0 turns it off.</p>`,
+thick (it survives an opening two voxels deep) and joins the outside; 0 turns it off. It measures the bias-corrected image,
+unless <b>measured on the template itself</b> is ticked: then a dark front or base that the bias correction evens out is still
+found. When the dark cut at 2 SD, measured on the template, would remove more than ${DARK_PROMPT_PCT}% of the corrected
+tongue, this step offers it at the top.</p>`,
   prob: `<p><b>Confidence cut</b>: tongue whose probability (the segmenter's, or the atlas step's when LATS ran it) is below the set value goes to what surrounds it,
 background included, so unsure tongue at the edge is removed (needs the probability map LATS saves); 0 turns it off.
 Smoothing comes after the dark and confidence cuts.</p>`,
@@ -384,6 +388,7 @@ function loadItem(i) {
     const fixImg = it.fixImage && await loadNifti(it.fixImage).catch(() => null);
     state.rawR = toRas(state.raw, state.ras);
     state.imageR = toRas((fixImg && fixImg.dims.every((d, k) => d === label.dims[k]) ? fixImg : image).dataC, state.ras);
+    state.templateR = toRas(image.dataC, state.ras); state.darkNo = false;
     const prob = it.prob && await loadNifti(it.prob).catch(() => null);
     state.probR = prob && prob.dims.every((d, k) => d === label.dims[k]) ? toRas(prob.dataC, state.ras) : null;
     state.lats = null;
@@ -420,7 +425,8 @@ function loadItem(i) {
     renderItemBar();
     renderStep();
     await recompute();
-    status(`${it.id}: ${r.status === 'done' ? `done (${r.decision}); open for review, and saving again replaces it` : 'ready'}.${moved}`);
+    const dark = $('darkPrompt').hidden ? '' : ` ${$('darkShareV').textContent}% of the tongue is in thick dark areas at its edge; step 2 offers the dark cut measured on the template.`;
+    status(`${it.id}: ${r.status === 'done' ? `done (${r.decision}); open for review, and saving again replaces it` : 'ready'}.${moved}${dark}`);
   });
 }
 
@@ -461,10 +467,11 @@ async function recompute() {
   if (state.pass === 'session') { state.corrected = state.raw; state.correctedR = state.rawR; }
   else if (!state.frozen) {
     state.correctedR = runPipeline(state.rawR, state.imageR, state.ras.dims, state.ras.zooms, state.settings, state.probR,
-      state.lats && { affine: state.ras.affine, ...state.lats });
+      state.lats && { affine: state.ras.affine, ...state.lats }, state.templateR);
     state.corrected = fromRas(state.correctedR, state.ras);
   } else state.correctedR = toRas(state.corrected, state.ras);
   state.plane = state.pass === 'template' ? currentPlane() : null;
+  darkPrompt();
   updateQc();
   await refreshOverlay();
 }
@@ -1033,6 +1040,19 @@ $('nextStep').addEventListener('click', () => goStep(state.step + 1));
 $('infoBtn').addEventListener('click', () => { $('stepInfo').hidden = !$('stepInfo').hidden; });
 document.querySelector('.grades').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) rate(+b.dataset.g); });
 const settingsChanged = () => busy(async () => { state.settings = readControls(); state.preview = null; await recompute(); await edit({}, 'settings'); });
+
+function darkPrompt() {
+  const s = state.settings, on = state.pass === 'template' && !state.frozen && !state.darkNo && !s.darkOnTemplate && state.templateR;
+  const share = on ? darkShare(state.correctedR, state.templateR, state.ras.dims, 2) : 0;
+  $('darkShareV').textContent = share;
+  $('darkPrompt').hidden = !(share > DARK_PROMPT_PCT);
+}
+[['darkYes3', 3], ['darkYes2', 2]].forEach(([id, sd]) => $(id).addEventListener('click', () => {
+  if (!state.label || state.frozen) return;
+  $('darkOnTemplate').checked = true; $('darkSd').value = sd; $('darkSdV').textContent = sd;
+  settingsChanged();
+}));
+$('darkNo').addEventListener('click', () => { state.darkNo = true; $('darkPrompt').hidden = true; });
 
 // movePreview shows the fixed labels moved while a move control is dragged; letting go reruns the fixes.
 let mvFrame = 0;

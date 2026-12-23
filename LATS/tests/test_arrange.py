@@ -129,3 +129,20 @@ def test_an_interrupted_clean_up_is_finished_and_one_bad_run_does_not_stop_the_r
     good = _old_run(tmp_path, name="sub-02")
     assert A.main([str(tmp_path / "bad"), str(good)]) == 1 and (good / "sub-01_flags.json").is_file()
     assert "IndexError" in capsys.readouterr().err
+
+
+def test_replace_file_writes_a_new_file_then_renames_it_over_the_old_one(tmp_path):
+    import nibabel as nib
+    import numpy as np
+
+    from lats.utils.paths import replace_file, replace_text
+
+    target = tmp_path / "x.nii.gz"
+    target.write_text("old")
+    written = []
+    img = nib.Nifti1Image(np.ones((2, 2, 2), np.int16), np.eye(4))
+    replace_file(target, lambda p: (written.append(p.name), nib.save(img, p)))
+    replace_text(tmp_path / "y.json", "{}\n")
+    assert written == [".tmp-x.nii.gz"]
+    assert nib.load(target).get_fdata().sum() == 8
+    assert sorted(f.name for f in tmp_path.iterdir()) == ["x.nii.gz", "y.json"]

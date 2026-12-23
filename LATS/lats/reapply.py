@@ -67,7 +67,8 @@ def refix_template(config: LatsConfig) -> None:
     if not (sd / probs).is_file():
         probs = "sst_seg_tongue_prob.nii.gz"   # what the first run's fixes derived from the probabilities
     _autofix(str(sd / labels), str(sd / "T_template0.nii.gz"), str(sd), config.sl_trim_layers, config.il_trim_layers,
-             config.trim_sd, str(sd / probs) if config.prob_cut else "", config.prob_cut, config.dark_sd, config.side_shave)
+             config.trim_sd, str(sd / probs) if config.prob_cut else "", config.prob_cut, config.dark_sd, config.side_shave,
+             config.dark_on)
 
 
 def check_qa_record(config: LatsConfig, template: Path) -> None:
@@ -105,7 +106,7 @@ def prepare_reapply(config: LatsConfig, refix: bool = False) -> dict:
         raise FileNotFoundError(f"--qa-labels needs the run's {run.name} in -o")
     rec = json.loads(run.read_text())
     keys = ("reg_transform", "autofix", "shape") + (("prior_refine", "sl_trim_layers", "il_trim_layers", "trim_sd",
-                                                     "prob_cut", "dark_sd", "side_shave") if refix else ())
+                                                     "prob_cut", "side_shave") if refix else ())
     differ = [f"{k} {rec[k]} vs {getattr(config, k)}" for k in keys if k in rec and rec[k] != getattr(config, k)]
     if differ:
         raise ValueError("re-apply with the original run's settings; these differ: " + ", ".join(differ))

@@ -14,8 +14,8 @@ import zipfile
 from pathlib import Path
 
 from .metrics import POSITION_LIMITS, final_labels, position_flags, write_session_metrics
-from .utils.paths import (OLD_LAYOUT, details_dir, flags_path, intermediate_dir, labels_dir, manifest_path, qc_dir, sst_dir,
-                          stats_dir, work_zip)
+from .utils.paths import (OLD_LAYOUT, details_dir, flags_path, intermediate_dir, labels_dir, manifest_path, qc_dir,
+                          replace_text, sst_dir, stats_dir, work_zip)
 
 def old_layout(out: Path) -> bool:
     return (Path(out) / "lats_run.json").is_file()
@@ -118,12 +118,6 @@ def unpack(out: Path) -> None:
     z.unlink()
 
 
-def _replace_text(path: Path, text: str) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text)
-    tmp.replace(path)
-
-
 def _with_session(src: Path, dst: Path, ses: list[str]) -> None:
     rows = list(csv.DictReader(open(src))) if src.is_file() else []
     if not rows:
@@ -162,9 +156,9 @@ def arrange(out: Path, zip_work: bool = True) -> None:
     rows = list(csv.DictReader(open(stats_dir(out) / "sessions.csv")))
     flags["flags"] = [f for f in flags.get("flags", []) if not f.startswith("position_")] + position_flags(rows)
     flags["limits"] = {**flags.get("limits", {}), **POSITION_LIMITS}
-    _replace_text(flags_path(out), json.dumps(flags, indent=2) + "\n")
+    replace_text(flags_path(out), json.dumps(flags, indent=2) + "\n")
     flags["session_names"] = {f"tp{i:02d}": s for i, s in enumerate(ses)}
-    _replace_text(out / f"{prefix}_flags.json", json.dumps(flags, indent=2) + "\n")
+    replace_text(out / f"{prefix}_flags.json", json.dumps(flags, indent=2) + "\n")
 
 
 def main(argv: list[str] | None = None) -> int:

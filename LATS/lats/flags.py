@@ -9,13 +9,13 @@ import nibabel as nib
 import numpy as np
 
 from .config import LatsConfig
-from .nodes.autofix import GENIO, INFLONG, SUPLONG
+from .nodes.autofix import GENIO, INFLONG, SUPLONG, dark_share
 from .utils.geometry import ants_affine_ras
-from .utils.paths import flags_path, intermediate_dir, pre_qa_dir, qc_dir, reg_dir, sst_dir, stats_dir
+from .utils.paths import flags_path, intermediate_dir, pre_qa_dir, qc_dir, reg_dir, replace_text, sst_dir, stats_dir
 
 LIMITS = {"cap_coverage_pct": 90.0, "il_side_ratio": 0.5, "gg_offset_mm": 3.0,
           "unpaired_pct": 3.0, "tongue_change_pct": 10.0, "seg_jac_pct_diff": 5.0,
-          "tongue_in_scan": 0.99}
+          "tongue_in_scan": 0.99, "dark_tongue_pct": 5.0}
 
 
 def template_labels(config: LatsConfig) -> Path | None:
@@ -104,6 +104,13 @@ def write_flags(config: LatsConfig) -> dict:
                                    ("gg_offset", values["gg_offset_mm"] is not None
                                     and abs(values["gg_offset_mm"]) > LIMITS["gg_offset_mm"])) if bad]
         flags += [f"label_missing_{i}" for i in range(1, 5) if not (lab == i).any()]
+        tpl = sst_dir(out) / "T_template0.nii.gz"
+        if tpl.is_file():
+            t = nib.as_closest_canonical(nib.load(str(tpl)))
+            if t.shape[:3] == lab.shape:
+                values["dark_tongue_pct"] = dark_share(lab, np.asanyarray(t.dataobj).astype(np.float32), 2.0)
+                if values["dark_tongue_pct"] > LIMITS["dark_tongue_pct"]:
+                    flags.append("dark_tongue")
         for tp in config.timepoints:
             tag = tp.subject_id
             reg = reg_dir(out) / f"{tag}_0GenericAffine.mat"
@@ -127,5 +134,5 @@ def write_flags(config: LatsConfig) -> dict:
             flags.append(f"seg_jac_tp{tp:02d}")
     result = {"flags": flags, "values": values, "sessions": sessions, "limits": LIMITS}
     qc_dir(out).mkdir(parents=True, exist_ok=True)
-    flags_path(out).write_text(json.dumps(result, indent=2) + "\n")
+    replace_text(flags_path(out), json.dumps(result, indent=2) + "\n")
     return result

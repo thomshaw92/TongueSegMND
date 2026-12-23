@@ -8,7 +8,7 @@ import pytest
 
 from lats.config import LatsConfig, Timepoint
 from lats.flags import template_labels, write_flags
-from lats.nodes.autofix import INFLONG, VERTICAL, _autofix, _fix_session, autofix, clip_suplong, dark_cut, drop_pieces, genio_rules, shave_side, largest_piece, order_inflong, sl_cap, sl_layer, smooth, smooth_muscles, genio_gap, unhook, one_piece, GENIO, SUPLONG
+from lats.nodes.autofix import INFLONG, VERTICAL, _autofix, _fix_session, autofix, clip_suplong, dark_cut, dark_share, drop_pieces, genio_rules, shave_side, largest_piece, order_inflong, sl_cap, sl_layer, smooth, smooth_muscles, genio_gap, unhook, one_piece, GENIO, SUPLONG
 
 
 def tongue():
@@ -404,3 +404,54 @@ def test_each_muscle_ends_in_one_piece():
     out = one_piece(lab)
     assert out[12, 15, 10] == 1 and out[6, 16, 12] == 1, "specks join the muscle around them"
     assert ((out > 0) == (lab > 0)).all() and (out[lab == 2] == 2).sum() == (lab == 2).sum() - 1
+
+
+def dark_front(lab, img, value):
+    """img with the front of the tongue (y 14 to 19 of tongue()) set to value."""
+    out = img.copy()
+    out[(lab > 0) & (np.indices(lab.shape)[1] >= 14)] = value
+    return out
+
+
+def test_dark_cut_on_the_template_equals_the_qa_app_reference():
+    """With the dark cut measured on a second image, LATS autofix, its dark share and the QA app's twin agree."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "postproc-qa" / "reference"))
+    import postproc_ref as R
+    steps = {"sl_cap": True, "thin": True, "keep_frac": 0.9, "inferior_clip": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
+             "order": True, "dark_sd": 2.0, "dark_on_template": True, "prob_cut": 0.99, "smooth": True, "sigma": 2.0, "genio": True,
+             "shave": True, "clean": True, "sl_layer": True, "muscle_smooth": True, "muscle_sigma": 1.0, "genio_gap": True, "unhook": True, "one_piece": True}
+    lab, zooms, rng = tongue(), (1.0, 0.8, 1.2), np.random.default_rng(1)
+    img = 0.3 + 0.7 * (lab > 0) + 0.05 * rng.standard_normal(lab.shape)
+    tpl = dark_front(lab, img, 0.35)
+    prob = np.where(lab > 0, 0.999, 0.1)
+    mine, changed = autofix(lab, img, zooms, tongue_prob=prob, prob_cut=0.99, dark_sd=2.0, dark_image=tpl)
+    theirs = R.run_pipeline(lab.astype(np.int32), img, zooms, steps, tongue_prob=prob, dark_image=tpl)
+    assert int((mine != theirs).sum()) == 0
+    assert changed["dark"] > 0 and not (mine[:, 15:, :] > 0).any(), "the dark front is gone"
+    assert dark_share(lab, tpl) == R.dark_share(lab.astype(np.int32), tpl) > 20
+    assert dark_share(lab, img) == 0.0
+
+
+def test_autofix_node_measures_the_dark_cut_on_the_template_only_when_asked(tmp_path, monkeypatch):
+    lab = tongue()
+    img = np.where(lab > 0, 100.0, 0.0)
+    monkeypatch.setattr("lats.nodes.autofix._tongue_n4", lambda path, labels, d: img.astype(np.float32))
+    nib.save(nib.Nifti1Image(lab.astype(np.uint8), np.eye(4)), str(tmp_path / "l.nii.gz"))
+    nib.save(nib.Nifti1Image(dark_front(lab, img, 20.0).astype(np.float32), np.eye(4)), str(tmp_path / "t.nii.gz"))
+    for on, cut in (("n4", False), ("template", True)):
+        _autofix(str(tmp_path / "l.nii.gz"), str(tmp_path / "t.nii.gz"), str(tmp_path), dark_on=on)
+        r = json.loads((tmp_path / "autofix.json").read_text())
+        assert r["settings"]["dark_on"] == on and (r["changed"]["dark"] > 0) is cut
+
+
+def test_dark_tongue_flag(tmp_path):
+    cfg = LatsConfig(output_prefix=tmp_path / "out", timepoints=[Timepoint(index=0, image=tmp_path / "a.nii.gz")])
+    sst = cfg.output_prefix / "details" / "sst"
+    sst.mkdir(parents=True)
+    lab = tongue()
+    nib.save(nib.Nifti1Image(lab.astype(np.uint8), np.eye(4)), str(sst / "sst_seg_autofix.nii.gz"))
+    img = np.where(lab > 0, 100.0, 5.0) + np.random.default_rng(0).normal(0, 3, lab.shape)
+    for tpl, flagged in ((img, False), (dark_front(lab, img, 30.0), True)):
+        nib.save(nib.Nifti1Image(tpl.astype(np.float32), np.eye(4)), str(sst / "T_template0.nii.gz"))
+        r = write_flags(cfg)
+        assert ("dark_tongue" in r["flags"]) is flagged and (r["values"]["dark_tongue_pct"] > 5) is flagged

@@ -445,6 +445,13 @@ export function darkCut(labels, image, dims, k = 3) {
   return Int32Array.from(labels, (v, i) => (dark[i] && seen[i] ? 0 : v));
 }
 
+export function darkShare(labels, image, dims, k = 2) {
+  const cut = darkCut(labels, image, dims, k);
+  let fg = 0, gone = 0;
+  for (let i = 0; i < labels.length; i++) if (labels[i] > 0) { fg++; if (!cut[i]) gone++; }
+  return Math.round(10000 * gone / Math.max(fg, 1)) / 100;
+}
+
 // Voxels of allowed 6-connected to seed (seed inside allowed).
 function reach(seed, allowed, dims) {
   const [nx, ny, nz] = dims, sx = ny * nz, out = Uint8Array.from(seed, (s, i) => (s && allowed[i] ? 1 : 0)), q = new Int32Array(seed.length);
@@ -552,7 +559,7 @@ export function moveVolumes(arrays, dims, zooms, R, t, c) {
   return outs;
 }
 
-export function runPipeline(labels, image, dims, zooms, steps, tongueProb = null, mirror = null) {
+export function runPipeline(labels, image, dims, zooms, steps, tongueProb = null, mirror = null, darkImage = null) {
   const mm = [steps.mvX || 0, steps.mvY || 0, steps.mvZ || 0], deg = [steps.mvPitch || 0, steps.mvYaw || 0, steps.mvRoll || 0];
   if ([...mm, ...deg].some(v => v) && labels.some(v => v > 0)) {
     [labels, tongueProb] = moveVolumes([labels, tongueProb], dims, zooms, moveRotation(deg), mm, tongueCentre(labels, dims, zooms));
@@ -566,7 +573,7 @@ export function runPipeline(labels, image, dims, zooms, steps, tongueProb = null
   if (steps.followDorsum) out = followDorsum(pre, out, dims);
   if (steps.ilTrim) out = surfaceTrim(out, image, dims, ...muscleBand(image, out, dims, INFLONG, k), steps.ilTrim, [INFLONG]);
   if (steps.order) out = orderInflong(out, dims);
-  if (steps.darkSd) out = darkCut(out, image, dims, steps.darkSd);
+  if (steps.darkSd) out = darkCut(out, steps.darkOnTemplate && darkImage ? darkImage : image, dims, steps.darkSd);
   if (steps.probCut && tongueProb) {
     const unsure = Uint8Array.from(out, (v, k) => (v > 0 && tongueProb[k] < steps.probCut ? 1 : 0));
     out = fillNearest(Int32Array.from(out, (v, k) => (unsure[k] ? 0 : v)), unsure, dims, -1, true);

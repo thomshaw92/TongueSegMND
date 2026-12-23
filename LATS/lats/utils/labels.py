@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .paths import replace_text
+
 TONGUE_LABELS: dict[int, str] = {
     1: "vertical",
     2: "superior longitudinal",
@@ -14,7 +16,7 @@ TONGUE_LABELS: dict[int, str] = {
 def write_labels_file(path: Path, labels: dict[int, str] | None = None) -> Path:
     labels = labels or TONGUE_LABELS
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(f"{i} {n}" for i, n in sorted(labels.items())) + "\n")
+    replace_text(path, "\n".join(f"{i} {n}" for i, n in sorted(labels.items())) + "\n")
     return path
 
 

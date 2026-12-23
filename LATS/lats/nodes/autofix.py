@@ -219,6 +219,12 @@ def dark_cut(lab, image, k=3.0):
     return np.where(dark & ndi.binary_propagation(~fg, FACE, mask=dark | ~fg), 0, lab).astype(lab.dtype)
 
 
+def dark_share(lab, image, k=2.0):
+    """Percent of the tongue the dark cut at k robust SD would remove."""
+    fg = lab > 0
+    return round(100.0 * float((fg & (dark_cut(lab, image, k) == 0)).sum()) / max(int(fg.sum()), 1), 2)
+
+
 def smooth(lab, zooms, mm=2.0):
     """Smooths the outline by removal only: tongue where the outline blurred by mm is under half goes; the rest keeps its label."""
     keep = ndi.gaussian_filter((lab > 0).astype(np.float32), [mm / z for z in zooms]) >= 0.5
@@ -298,8 +304,10 @@ def shave_side(lab, labels=(VERTICAL, SUPLONG)):
     return np.where(side & np.isin(lab, labels), 0, lab).astype(lab.dtype)
 
 
-def autofix(lab, image, zooms, sl_layers=2, il_layers=3, k=2.0, tongue_prob=None, prob_cut=0.0, dark_sd=3.0, shave=True):
-    """Returns the fixed labels and the voxels each step changed; arrays in RAS voxel order."""
+def autofix(lab, image, zooms, sl_layers=2, il_layers=3, k=2.0, tongue_prob=None, prob_cut=0.0, dark_sd=3.0, shave=True,
+            dark_image=None):
+    """Returns the fixed labels and the voxels each step changed; arrays in RAS voxel order. The dark cut measures
+    dark_image when given, else image."""
     changed = {}
 
     def step(name, new, old):
@@ -314,7 +322,7 @@ def autofix(lab, image, zooms, sl_layers=2, il_layers=3, k=2.0, tongue_prob=None
     out = step("trim_il", trim(out, image, INFLONG, *band(image, out == INFLONG, k), il_layers), out)
     out = step("order", order_inflong(out), out)
     if dark_sd:
-        out = step("dark", dark_cut(out, image, dark_sd), out)
+        out = step("dark", dark_cut(out, image if dark_image is None else dark_image, dark_sd), out)
     if prob_cut:
         out = step("prob_cut", fill(out, (out > 0) & (tongue_prob < prob_cut), background=True), out)
         out = step("cap_after_cut", sl_cap(out, zooms), out)
@@ -354,7 +362,8 @@ def _tongue_n4(image_path, labels, output_dir):
     return img
 
 
-def _autofix(sst_labels, sst_image, output_dir, sl_layers=2, il_layers=3, k=2.0, probs="", prob_cut=0.0, dark_sd=3.0, shave=True):
+def _autofix(sst_labels, sst_image, output_dir, sl_layers=2, il_layers=3, k=2.0, probs="", prob_cut=0.0, dark_sd=3.0, shave=True,
+             dark_on="n4"):
     import json
     from pathlib import Path
 
@@ -383,12 +392,14 @@ def _autofix(sst_labels, sst_image, output_dir, sl_layers=2, il_layers=3, k=2.0,
         tongue = (p if p.ndim == 3 else 1 - p[..., 0]).astype(np.float32)   # a 3D file is the tongue probability
         nib.save(nib.Nifti1Image(tongue, li.affine), str(Path(output_dir) / "sst_seg_tongue_prob.nii.gz"))
         tp = apply_orientation(tongue, ornt_transform(own, ras))
-    out, changed = autofix(lab, img, zooms, sl_layers, il_layers, k, tp, prob_cut, dark_sd, shave)
+    dark = apply_orientation(np.asanyarray(ii.dataobj).astype(np.float32), ornt_transform(io_orientation(ii.affine), ras)) \
+        if dark_on == "template" else None
+    out, changed = autofix(lab, img, zooms, sl_layers, il_layers, k, tp, prob_cut, dark_sd, shave, dark)
     hdr = li.header.copy()
     hdr.set_data_dtype(np.uint8)
     path = Path(output_dir) / "sst_seg_autofix.nii.gz"
     nib.save(nib.Nifti1Image(apply_orientation(out, ornt_transform(ras, own)).astype(np.uint8), li.affine, hdr), str(path))
-    settings = {"sl_trim_layers": sl_layers, "il_trim_layers": il_layers, "trim_sd": k, "smooth_mm": 2.0, "smooth": "outline only", "sl_cap": "whole dorsum (vertical or genioglossus on top, surface under 60 degrees), again last", "sl_thin_keep": 0.9, "sl_clip": "none underneath vertical, per column", "sl_layer": "even depth under the upward-facing dorsum it covers (under 60 degrees), volume kept", "muscle_smooth_mm": 1.0, "genio_gap_mm": 4.0, "il_order": "none above superior longitudinal in its column or in the top quarter of its coronal slice, again before the last cap", "unhook_k": 1.25, "one_piece": "vertical, superior longitudinal, genioglossus, last", "prob_cut": prob_cut, "dark_sd": dark_sd, "side_shave": shave}
+    settings = {"sl_trim_layers": sl_layers, "il_trim_layers": il_layers, "trim_sd": k, "smooth_mm": 2.0, "smooth": "outline only", "sl_cap": "whole dorsum (vertical or genioglossus on top, surface under 60 degrees), again last", "sl_thin_keep": 0.9, "sl_clip": "none underneath vertical, per column", "sl_layer": "even depth under the upward-facing dorsum it covers (under 60 degrees), volume kept", "muscle_smooth_mm": 1.0, "genio_gap_mm": 4.0, "il_order": "none above superior longitudinal in its column or in the top quarter of its coronal slice, again before the last cap", "unhook_k": 1.25, "one_piece": "vertical, superior longitudinal, genioglossus, last", "prob_cut": prob_cut, "dark_sd": dark_sd, "dark_on": dark_on, "side_shave": shave}
     (Path(output_dir) / "autofix.json").write_text(json.dumps({"settings": settings, "changed": changed}, indent=2) + "\n")
     return str(path)
 
@@ -433,9 +444,10 @@ def build_session_fix(config: LatsConfig, lateral: bool) -> pe.MapNode:
 
 
 def build_autofix(config: LatsConfig, name: str = "autofix", output_dir=None) -> pe.Node:
-    node = pe.Node(Function(input_names=["sst_labels", "sst_image", "output_dir", "sl_layers", "il_layers", "k", "probs", "prob_cut", "dark_sd", "shave"],
+    node = pe.Node(Function(input_names=["sst_labels", "sst_image", "output_dir", "sl_layers", "il_layers", "k", "probs", "prob_cut", "dark_sd", "shave", "dark_on"],
                             output_names=["fixed_seg"], function=_autofix), name=name)
     node.inputs.output_dir = str(output_dir or sst_dir(config.output_prefix))
     node.inputs.sl_layers, node.inputs.il_layers, node.inputs.k = config.sl_trim_layers, config.il_trim_layers, config.trim_sd
     node.inputs.prob_cut, node.inputs.dark_sd, node.inputs.shave = config.prob_cut, config.dark_sd, config.side_shave
+    node.inputs.dark_on = config.dark_on
     return node

@@ -407,6 +407,12 @@ def dark_cut(labels, image, k=3.0):
     return np.where(cut, 0, labels).astype(labels.dtype)
 
 
+def dark_share(labels, image, k=2.0):
+    """Percent of the tongue the dark cut at k robust SD would remove."""
+    fg = labels > 0
+    return round(100.0 * float((fg & (dark_cut(labels, image, k) == 0)).sum()) / max(int(fg.sum()), 1), 2)
+
+
 def genio_rules(labels, zooms):
     """Removes genioglossus at the side or top of the tongue, or far in front of vertical or superior longitudinal."""
     gg = labels == GENIO
@@ -491,8 +497,8 @@ def move_volumes(arrays, zooms, R, t, c):
     return out
 
 
-def run_pipeline(labels, image, zooms, steps, tongue_prob=None, mirror=None):
-    """Applies the selected steps in order, after any move."""
+def run_pipeline(labels, image, zooms, steps, tongue_prob=None, mirror=None, dark_image=None):
+    """Applies the selected steps in order, after any move. With dark_on_template, the dark cut measures dark_image."""
     mm, deg = steps.get("move_mm", [0, 0, 0]), steps.get("move_deg", [0, 0, 0])
     if (any(mm) or any(deg)) and (labels > 0).any():
         labels, tongue_prob = move_volumes([labels, tongue_prob], zooms, move_rotation(deg), mm, tongue_centre(labels, zooms))
@@ -513,7 +519,7 @@ def run_pipeline(labels, image, zooms, steps, tongue_prob=None, mirror=None):
     if steps.get("order"):
         out = order_inflong(out)
     if steps.get("dark_sd"):
-        out = dark_cut(out, image, steps["dark_sd"])
+        out = dark_cut(out, dark_image if steps.get("dark_on_template") and dark_image is not None else image, steps["dark_sd"])
     if steps.get("prob_cut") and tongue_prob is not None:
         unsure = (out > 0) & (tongue_prob < steps["prob_cut"])
         out = fill_nearest(np.where(unsure, 0, out), unsure, background=True)

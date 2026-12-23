@@ -7,6 +7,17 @@ OLD_LAYOUT = ("lats_run.json", "labels.txt", "sst", "labels", "labels_lateral", 
               "intermediate", "pre_qa", "qa_applied.json")
 
 
+def replace_file(path: Path, write) -> None:
+    path = Path(path)
+    tmp = path.with_name(".tmp-" + path.name)
+    write(tmp)
+    tmp.replace(path)
+
+
+def replace_text(path: Path, text: str) -> None:
+    replace_file(path, lambda tmp: tmp.write_text(text))
+
+
 def details_dir(output_prefix: Path) -> Path:
     return output_prefix / "details"
 
