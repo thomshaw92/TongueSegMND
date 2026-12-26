@@ -81,10 +81,12 @@ U = L.copy()   # no superior longitudinal underneath, so vertical under genioglo
 U[(U == R.SUPLONG) & (np.arange(NZ)[None, None, :] < NZ * 0.55)] = R.VERTICAL
 dump("unhook_label", U)
 dump("unhook", R.unhook(U, ZOOMS))
-P1 = L.copy()   # stray pieces of three muscles
+P1 = L.copy()   # stray pieces of every muscle
 P1[11, 13, 12] = R.SUPLONG; P1[11, 9, 9] = R.GENIO; P1[3:5, 12:14, 13:15] = R.VERTICAL
+P1[13, 6, 6] = R.INFLONG
 dump("one_piece_label", P1)
-dump("one_piece", R.one_piece(P1))
+dump("one_piece", R.one_piece(P1, ZOOMS))
+assert R.one_piece(P1, ZOOMS)[13, 6, 6] != R.INFLONG, "the speck of inferior longitudinal goes"
 json.dump({k: list(R.muscle_band(img, L, k, 2.0)) for k in (R.SUPLONG, R.INFLONG)}, open(os.path.join(OUT, "muscle_band.json"), "w"))
 O = L.copy()
 O[(O == R.SUPLONG) & (np.arange(NX)[:, None, None] < 6)] = R.INFLONG
@@ -117,10 +119,12 @@ DL = np.where(((gd - 12) ** 2).sum(0) <= 81, 1, 0).astype(np.int32)
 DL[9:15, 8:16, 20:27] = R.SUPLONG
 DI = np.where(DL > 0, 100.0, 5.0) + rng.normal(0, 5, DL.shape)
 DI[9:15, 8:16, 21:27] = 20.0
+DL[9:15, 9:15, 1:7], DI[9:15, 9:15, 1:7] = R.GENIO, 20.0
 dump("dark_label", DL); dump("dark_image", DI)
 dc = R.dark_cut(DL, DI, 3.0)
 dump("dark_cut", dc)
 assert (dc[9:15, 8:16, 21:27] == 0).mean() > 0.3 and (dc[DL == 1] == 1).mean() > 0.99, "the cut acts on the lump, ball kept"
+assert (dc[DL == R.GENIO] == R.GENIO).all() and (R.dark_cut(DL, DI, 3.0, floor=0) != dc).any(), "the dark base stays"
 dump("dark_share", np.array([R.dark_share(DL, DI, 2.0)]))
 assert 0 < R.dark_share(DL, DI, 2.0) < 100
 TP = np.where(L > 0, 1.0, 0.0)

@@ -46,10 +46,10 @@ export const SCALES = {
   },
 };
 
-export const TSV_COLUMNS = ['pass', 'item', 'sub', 'ses', 'status', 'decision', 'exclude_reason', 'dental_artefact',
+export const TSV_COLUMNS = ['pass', 'item', 'sub', 'ses', 'status', 'decision', 'exclude_reason', 'dental_artefact', 'tongue_only',
   'mri_quality', 'mri_disposition', 'seg_quality_final', 'seg_disposition', 'options_changed',
   'touched_up', 'asymmetry_pct', 'midline_mode', 'midline_shift_mm', 'midline_yaw_deg', 'midline_roll_deg',
-  'cap_coverage_pct', 'il_side_ratio', 'gg_offset_mm', 'shape_flags',
+  'cap_coverage_pct', 'il_side_ratio', 'il_height_mm', 'gg_offset_mm', 'shape_flags',
   'labels', 'applied_sha256', 'labels_in_sha256', 'rater', 'updated', 'notes'];
 
 export const LIKELY_EXCLUDE = { atlas_failed: 'atlas step failed' };
@@ -144,7 +144,7 @@ export async function hashTemplate(t, sha256) {
 
 export function newRecord(item) {
   return { pass: item.pass, item: item.id, sub: item.sub, ses: item.ses, image: item.image.join('/'),
-    labels_in: item.labelsIn.join('/'), status: 'to do', decision: null, exclude_reason: null, dental_artefact: false,
+    labels_in: item.labelsIn.join('/'), status: 'to do', decision: null, exclude_reason: null, dental_artefact: false, tongue_only: false,
     mri_quality: null, seg_quality_final: null, options_changed: null, touched_up: false,
     steps: null, midline: null, asymmetry_pct: null, labels: null, applied_sha256: null, labels_in_sha256: null, template_sha256: null,
     notes: '', rater: null, updated: null, history: [] };

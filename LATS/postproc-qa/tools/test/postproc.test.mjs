@@ -73,7 +73,7 @@ test('followDorsum', () => {
 test('smoothLabels', () => eqInt(P.smoothLabels(L, dims, zooms, 1.0), load('smooth'), 'smooth'));
 test('slLayer', () => eqInt(P.slLayer(L, dims, zooms), load('sl_layer'), 'sl_layer'));
 test('genioGap', () => eqInt(P.genioGap(L, dims, zooms, 4.0), load('genio_gap'), 'genio_gap'));
-test('onePiece', () => eqInt(P.onePiece(Int32Array.from(load('one_piece_label').data), dims), load('one_piece'), 'one_piece'));
+test('onePiece', () => eqInt(P.onePiece(Int32Array.from(load('one_piece_label').data), dims, zooms), load('one_piece'), 'one_piece'));
 test('unhook', () => eqInt(P.unhook(Int32Array.from(load('unhook_label').data), dims, zooms), load('unhook'), 'unhook'));
 test('smoothMuscles', () => eqInt(P.smoothMuscles(L, dims, zooms, 1.0), load('smooth_muscles'), 'smooth_muscles'));
 
@@ -152,11 +152,30 @@ test('shapeChecks: cap coverage, inferior longitudinal sides, genioglossus offse
   assert.strictEqual(c.capPct, 100 * 60 / 64);
   assert.deepStrictEqual([c.ilLeft, c.ilRight, c.ilRatio], [4, 2, 0.5]);
   assert.strictEqual(c.ggOffsetMm, 1);
+  assert.strictEqual(c.ilHeightMm, 0);
+  for (const y of [3, 4]) { L[at(7, y, 2)] = 1; L[at(7, y, 4)] = 3; }
+  assert.strictEqual(P.shapeChecks(L, dims, eye, { point: [4.5, 0, 0], normal: [1, 0, 0] }).ilHeightMm, 2);
+  assert.ok(P.SHAPE_FLAGS.ilHeightMm(-5.1) && !P.SHAPE_FLAGS.ilHeightMm(5) && !P.SHAPE_FLAGS.ilHeightMm(null));
   assert.deepStrictEqual(Object.keys(P.SHAPE_FLAGS).filter(k => P.SHAPE_FLAGS[k](c[k])), []);
   assert.ok(P.SHAPE_FLAGS.ilRatio(0.49) && P.SHAPE_FLAGS.capPct(89.9) && P.SHAPE_FLAGS.ggOffsetMm(-3.1));
 });
 
 const count = (a, v) => a.reduce((n, x) => n + (x === v ? 1 : 0), 0);
+test('outlines: pieces of inferior longitudinal numbered by size, front on the right from the side and at the top from above', () => {
+  const d = [10, 12, 8], a = new Int32Array(960), put = (l, [x0, x1], [y0, y1], [z0, z1]) => {
+    for (let x = x0; x < x1; x++) for (let y = y0; y < y1; y++) for (let z = z0; z < z1; z++) a[(x * 12 + y) * 8 + z] = l;
+  };
+  put(1, [1, 9], [1, 11], [1, 7]); put(3, [1, 3], [8, 10], [2, 4]); put(3, [7, 9], [2, 8], [2, 4]);
+  const [side, front, above] = P.outlines(a, d, [1, 2, 1]);
+  assert.deepStrictEqual([side.view, front.view, above.view], ['side', 'front', 'above']);
+  assert.deepStrictEqual([side.box, side.scale], [[1, 1, 10, 6], [2, 1]]);
+  assert.deepStrictEqual(side.pieces.map(p => p.at), [[5, 5], [9, 5]]);
+  assert.deepStrictEqual(front.pieces.map(p => p.at), [[8, 5], [2, 5]]);
+  assert.deepStrictEqual(above.pieces.map(p => p.at), [[8, 7], [2, 3]]);
+  assert.strictEqual(side.pieces[1].d.match(/M/g).length, 8, 'a 2 by 2 piece has 8 edges');
+  assert.deepStrictEqual(P.outlines(new Int32Array(960), d, [1, 1, 1])[0].pieces, []);
+});
+
 test('thin and clip relabel removed superior longitudinal as another muscle', () => {
   const thin = P.thinSuplong(L, dims, zooms, 0.88), d = P.edt(Uint8Array.from(L, v => v > 0 ? 1 : 0), dims, zooms);
   const sl = []; L.forEach((v, i) => { if (v === 2) sl.push(d[i]); }); sl.sort((a, b) => a - b);

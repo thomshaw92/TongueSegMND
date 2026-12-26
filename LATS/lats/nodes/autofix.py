@@ -212,11 +212,18 @@ def order_inflong(lab):
     return fill(lab, bad, ban=INFLONG) if bad.any() else lab
 
 
-def dark_cut(lab, image, k=3.0):
-    """Removes thick dark tongue that joins the outside."""
+def dark_cut(lab, image, k=3.0, floor=0.3):
+    """Removes thick dark tongue that joins the outside, except pieces centred in the lowest ``floor`` of the tongue's
+    height: the base of genioglossus is darker than the rest."""
     fg = lab > 0
+    if not fg.any():
+        return lab
     dark = ndi.binary_opening(fg & (image < band(image, fg, k)[0]), FACE, iterations=2)
-    return np.where(dark & ndi.binary_propagation(~fg, FACE, mask=dark | ~fg), 0, lab).astype(lab.dtype)
+    cc, n = ndi.label(dark & ndi.binary_propagation(~fg, FACE, mask=dark | ~fg), FACE)
+    z = np.nonzero(fg.any((0, 1)))[0]
+    centre = np.array(ndi.mean(np.broadcast_to(np.arange(lab.shape[2]), lab.shape), cc, np.arange(1, n + 1)))
+    cut = np.r_[False, centre >= z[0] + floor * (z[-1] - z[0])]
+    return np.where(cut[cc], 0, lab).astype(lab.dtype)
 
 
 def dark_share(lab, image, k=2.0):
@@ -247,13 +254,17 @@ def drop_pieces(lab, zooms, labels=LABELS):
     return fill(keep, (lab > 0) & (keep == 0), background=True)
 
 
-def one_piece(lab, labels=(VERTICAL, SUPLONG, GENIO)):
-    """Vertical, superior longitudinal and genioglossus keep their largest piece; the rest joins the muscles around it."""
+def one_piece(lab, zooms):
+    """Vertical, superior longitudinal and genioglossus keep their largest piece, inferior longitudinal its pieces of
+    50 mm3 or more; the rest joins the muscles around it."""
     keep = lab.copy()
-    for k in labels:
+    for k in LABELS:
         cc, n = ndi.label(lab == k, FACE)
         if n > 1:
-            keep[(cc > 0) & (cc != np.bincount(cc.ravel())[1:].argmax() + 1)] = 0
+            sizes = np.bincount(cc.ravel())[1:]
+            stay = sizes * float(np.prod(zooms)) >= 50.0 if k == INFLONG else np.arange(n) == sizes.argmax()
+            if stay.any():
+                keep[~np.r_[True, stay][cc]] = 0
     holes = (lab > 0) & (keep == 0)
     return fill(keep, holes) if holes.any() else lab
 
@@ -340,7 +351,7 @@ def autofix(lab, image, zooms, sl_layers=2, il_layers=3, k=2.0, tongue_prob=None
     out = step("unhook", unhook(out, zooms), out)
     out = step("clip_again", clip_suplong(out), out)
     out = step("cap_last", sl_cap(out, zooms), out)
-    out = step("one_piece", one_piece(out), out)
+    out = step("one_piece", one_piece(out, zooms), out)
     return out, changed
 
 
@@ -399,7 +410,7 @@ def _autofix(sst_labels, sst_image, output_dir, sl_layers=2, il_layers=3, k=2.0,
     hdr.set_data_dtype(np.uint8)
     path = Path(output_dir) / "sst_seg_autofix.nii.gz"
     nib.save(nib.Nifti1Image(apply_orientation(out, ornt_transform(ras, own)).astype(np.uint8), li.affine, hdr), str(path))
-    settings = {"sl_trim_layers": sl_layers, "il_trim_layers": il_layers, "trim_sd": k, "smooth_mm": 2.0, "smooth": "outline only", "sl_cap": "whole dorsum (vertical or genioglossus on top, surface under 60 degrees), again last", "sl_thin_keep": 0.9, "sl_clip": "none underneath vertical, per column", "sl_layer": "even depth under the upward-facing dorsum it covers (under 60 degrees), volume kept", "muscle_smooth_mm": 1.0, "genio_gap_mm": 4.0, "il_order": "none above superior longitudinal in its column or in the top quarter of its coronal slice, again before the last cap", "unhook_k": 1.25, "one_piece": "vertical, superior longitudinal, genioglossus, last", "prob_cut": prob_cut, "dark_sd": dark_sd, "dark_on": dark_on, "side_shave": shave}
+    settings = {"sl_trim_layers": sl_layers, "il_trim_layers": il_layers, "trim_sd": k, "smooth_mm": 2.0, "smooth": "outline only", "sl_cap": "whole dorsum (vertical or genioglossus on top, surface under 60 degrees), again last", "sl_thin_keep": 0.9, "sl_clip": "none underneath vertical, per column", "sl_layer": "even depth under the upward-facing dorsum it covers (under 60 degrees), volume kept", "muscle_smooth_mm": 1.0, "genio_gap_mm": 4.0, "il_order": "none above superior longitudinal in its column or in the top quarter of its coronal slice, again before the last cap", "unhook_k": 1.25, "one_piece": "vertical, superior longitudinal, genioglossus; inferior longitudinal without pieces under 50 mm3; last", "prob_cut": prob_cut, "dark_sd": dark_sd, "dark_on": dark_on, "dark_floor": "pieces centred in the lowest 30% of the tongue's height stay", "side_shave": shave}
     (Path(output_dir) / "autofix.json").write_text(json.dumps({"settings": settings, "changed": changed}, indent=2) + "\n")
     return str(path)
 

@@ -19,7 +19,10 @@ those runs are shown. The app has two streams, done in order.
    2. correct the surface, first moving or turning the whole segmentation if it is out of place;
    3. follow the dorsum and smooth;
    4. check the midline;
-   5. rate the corrected labels and decide: include, edit by hand (in the app or in ITK-SNAP), or exclude.
+   5. rate the corrected labels and decide: include, edit by hand (in the app or in ITK-SNAP), or exclude. If the
+      outline is right but the muscle labels are not, tick "Use the whole tongue only" (`tongue_only` in `qa.tsv`)
+      and include it. The grey outlines number each piece of inferior longitudinal; to leave a fix for later, write
+      what is wrong in the notes with those numbers and press "Needs a fix" (`decision` is `fix` in `qa.tsv`).
 
    When the templates are done, re-apply
    them with LATS (`--qa-labels`, or `lats_submit.sh --qa` on a cluster). LATS re-applies only templates marked

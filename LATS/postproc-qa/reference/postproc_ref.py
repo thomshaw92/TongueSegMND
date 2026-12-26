@@ -336,13 +336,16 @@ def order_inflong(labels):
     return fill_nearest(np.where(bad, 0, labels).astype(labels.dtype), bad, ban=INFLONG)
 
 
-def one_piece(labels, which=(VERTICAL, SUPLONG, GENIO)):
-    """Vertical, superior longitudinal and genioglossus keep their largest piece; the rest joins the muscles around it."""
+def one_piece(labels, zooms):
+    """Vertical, superior longitudinal and genioglossus keep their largest piece, inferior longitudinal its pieces of
+    50 mm3 or more; the rest joins the muscles around it."""
     keep = labels.copy()
-    for k in which:
+    il_min = int(np.ceil(50.0 / float(np.prod(zooms))))
+    for k in LABELS:
         m = labels == k
-        if m.any():
-            keep[m & ~major_cc(m, 1.0, one=True)] = 0
+        stay = major_cc(m, 0, il_min) if k == INFLONG else major_cc(m, 1.0, one=True)
+        if stay.any():
+            keep[m & ~stay] = 0
     holes = (labels > 0) & (keep == 0)
     return fill_nearest(keep, holes) if holes.any() else labels
 
@@ -399,11 +402,23 @@ def reach(seed, allowed):
         out = grown
 
 
-def dark_cut(labels, image, k=3.0):
-    """Removes thick dark tongue that joins the outside."""
+def dark_cut(labels, image, k=3.0, floor=0.3):
+    """Removes thick dark tongue that joins the outside, except pieces centred in the lowest ``floor`` of the tongue's
+    height: the base of genioglossus is darker than the rest."""
     fg = labels > 0
+    if not fg.any():
+        return labels
     dark = dilate6(dilate6(erode6(erode6(fg & (image < muscle_band(image, fg, True, k)[0])))))
     cut = dark & reach(~fg, dark | ~fg)
+    z = np.argwhere(fg)[:, 2]
+    left = cut.copy()
+    while left.any():
+        seed = np.zeros_like(left)
+        seed[tuple(np.argwhere(left)[0])] = True
+        piece = reach(seed, left)
+        left &= ~piece
+        if np.argwhere(piece)[:, 2].mean() < z.min() + floor * (z.max() - z.min()):
+            cut &= ~piece
     return np.where(cut, 0, labels).astype(labels.dtype)
 
 
@@ -553,7 +568,7 @@ def run_pipeline(labels, image, zooms, steps, tongue_prob=None, mirror=None, dar
     if steps.get("sl_cap"):
         out = sl_cap(out, zooms)   # last, so the finished labels cover the dorsum
     if steps.get("one_piece"):
-        out = one_piece(out)
+        out = one_piece(out, zooms)
     return out
 
 

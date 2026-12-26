@@ -172,3 +172,19 @@ test('dental artefact: a record field, a qa.tsv column, a checkbox and an exclus
   const html = readFileSync(new URL('../../web/index.html', import.meta.url), 'utf8');
   assert.ok(html.includes('id="dental"') && html.includes('<option>filling or dental work causing artefact</option>'));
 });
+
+test('whole tongue only: a record field, a qa.tsv column and a checkbox', async () => {
+  const r = Q.newRecord((await Q.discover(list, readJson, sha))[0]);
+  assert.strictEqual(r.tongue_only, false);
+  const [head, row] = Q.toTsv([{ ...r, tongue_only: true }]).split('\n').map(l => l.split('\t'));
+  assert.strictEqual(row[head.indexOf('tongue_only')], 'true');
+  assert.ok(readFileSync(new URL('../../web/index.html', import.meta.url), 'utf8').includes('id="tongueOnly"'));
+});
+
+test('a template can wait for a fix: a button, the note in qa.tsv, and it counts as finished', async () => {
+  const items = await Q.discover(list, readJson, sha), r = { ...Q.newRecord(items[0]), status: 'done', decision: 'fix', notes: 'remove piece 3' };
+  const [head, row] = Q.toTsv([r]).split('\n').map(l => l.split('\t'));
+  assert.deepStrictEqual(['decision', 'notes'].map(c => row[head.indexOf(c)]), ['fix', 'remove piece 3']);
+  assert.strictEqual(Q.nextToDo([items[0]], { [`template:${items[0].id}`]: r }), -1);
+  assert.ok(readFileSync(new URL('../../web/index.html', import.meta.url), 'utf8').includes('id="needsFix"'));
+});

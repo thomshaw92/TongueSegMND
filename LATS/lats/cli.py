@@ -107,7 +107,7 @@ def _build_parser() -> argparse.ArgumentParser:
                           "SDs (default 3; 0 turns it off)")
     pri.add_argument("--dark-on", choices=("n4", "template"), default="n4",
                      help="image the dark cut measures: n4, the template bias-corrected within the tongue (default), or "
-                          "template, the template itself, where a dark front or base stays dark instead of being evened out")
+                          "template, the template itself, where a dark front stays dark instead of being evened out")
     pri.add_argument("--no-side-shave", dest="side_shave", action="store_false",
                      help="keep the outermost side voxel of vertical and superior longitudinal (removed by default)")
     pri.add_argument("--atlas-dir", type=Path,

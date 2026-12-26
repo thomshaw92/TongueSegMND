@@ -32,7 +32,8 @@ under the dataset's own IDs. They remain CC0; the code licence does not cover th
      longitudinal's measured before the cap (`--sl-trim-layers`, `--il-trim-layers`, `--trim-sd`);
    - moves inferior longitudinal that lies above superior longitudinal or in the top quarter of its coronal slice;
    - removes thick dark tongue joined to the outside (`--dark-sd`), measured on the bias-corrected SST, or on the SST
-     itself with `--dark-on template`, where a dark front or base stays dark;
+     itself with `--dark-on template`, where a dark front stays dark; dark pieces centred in the lowest 30% of the
+     tongue's height stay, as the base of genioglossus is darker than the rest;
    - drops tongue below the tongue probability set by `--prob-cut` (0.99; 0 turns this off; the atlas step's
      probability with `--prior-refine`), then restores the superior longitudinal cap;
    - smooths the outline by 2 mm, removing voxels only, so no voxel changes muscle;
@@ -51,8 +52,8 @@ under the dataset's own IDs. They remain CC0; the code licence does not cover th
      hook under genioglossus;
    - again moves superior longitudinal lying underneath vertical and restores the cap, so the finished labels cover the
      dorsum;
-   - keeps vertical, superior longitudinal and genioglossus in one piece each; smaller pieces join the muscles around
-     them.
+   - keeps vertical, superior longitudinal and genioglossus in one piece each, and drops inferior longitudinal pieces
+     under 50 mm³; what goes joins the muscles around it.
 
    Each session's warped labels get the stray-piece step too, but are not smoothed. `--no-autofix` skips autofix for both
    the template and the sessions.

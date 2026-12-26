@@ -119,8 +119,10 @@
         <p class="anchor" data-anchor="seg_final"></p>
         <p id="flagNote" class="anchor"></p>
         <div class="ctlrow"><label class="ctl"><input type="checkbox" id="dental"> Filling or dental work causing artefact</label></div>
+        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="tongueOnly"> Use the whole tongue only: the outline is right, the muscle labels are not</label></div>
         <div class="row"><button id="include" class="primary">Include: save labels and go to next (S)</button></div>
         <div class="row"><button id="editHere">Edit here (E)</button><button id="keepLargest">Keep largest piece</button><button id="touchUp">Touch up in ITK-SNAP</button><button id="exclude">Exclude</button></div>
+        <div class="row" id="fixRow"><button id="needsFix">Needs a fix: save what is wrong and go to next</button></div>
         <div id="editPanel" hidden>
           <div class="row tools"><button data-tool="nav">Navigate (N)</button><button data-tool="paint">Paint (P)</button><button data-tool="erase">Erase (X)</button><button data-tool="erode">Erode</button><button data-tool="dilate">Dilate</button><button data-tool="fill">Artefact fill (F)</button><button class="info small" data-info="tools">i</button></div>
           <div class="row muscles" id="muscles"><button data-k="1" style="--c:230,38,38">1 vertical</button><button data-k="2" style="--c:38,204,64">2 sup-long</button><button data-k="3" style="--c:51,115,242">3 inf-long</button><button data-k="4" style="--c:250,204,26">4 genioglossus</button></div>
@@ -145,6 +147,11 @@
       <div class="nav"><button id="backStep">Back</button><button id="nextStep" class="primary">Next step (Enter)</button></div>
     </div>
 
+    <div id="outlineCard" class="card">
+      <div class="cardhead"><h3>Inferior longitudinal, by piece</h3><button class="info small" data-info="outline">i</button></div>
+      <div id="outlines" class="outlines"></div>
+    </div>
+    <textarea id="notes" rows="3" placeholder="Notes, or what is wrong (use the piece numbers: remove piece 3, join 1 and 2). No names or dates."></textarea>
     <div class="card">
       <div class="cardhead"><h3 id="qcTitle">QC</h3><button class="info small" data-info="qc">i</button></div>
       <table class="qc">
@@ -156,10 +163,10 @@
         <tr><td>asymmetry</td><td id="qcAsym">-</td><td class="norm">(L-R)/mean</td></tr>
         <tr><td>sup-long cap</td><td id="qcCap">-</td><td class="norm">flag below 90%</td></tr>
         <tr><td>inf-long L/R</td><td id="qcIl">-</td><td class="norm">flag below 0.5</td></tr>
+        <tr><td>inf-long, right above left</td><td id="qcIlH">-</td><td class="norm">flag above 5 mm</td></tr>
         <tr><td>genioglossus off midline</td><td id="qcGg">-</td><td class="norm">flag above 3 mm</td></tr>
       </table>
     </div>
-    <textarea id="notes" rows="2" placeholder="Notes for this item"></textarea>
   </section>
 
   <section class="panel viewer">

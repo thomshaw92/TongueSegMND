@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from lats.config import LatsConfig, Timepoint
-from lats.flags import template_labels, write_flags
+from lats.flags import shape, template_labels, write_flags
 from lats.nodes.autofix import INFLONG, VERTICAL, _autofix, _fix_session, autofix, clip_suplong, dark_cut, dark_share, drop_pieces, genio_rules, shave_side, largest_piece, order_inflong, sl_cap, sl_layer, smooth, smooth_muscles, genio_gap, unhook, one_piece, GENIO, SUPLONG
 
 
@@ -122,6 +122,10 @@ def test_flags(tmp_path):
     assert r["flags"] == ["il_sides", "seg_jac_tp00", "tongue_change_tp01"]
     assert (r["values"]["atlas_removed_cm3"], r["values"]["atlas_added_cm3"], r["values"]["atlases_kept"]) == (0.38, 0.06, 23)
     assert r["values"]["cap_coverage_pct"] == 100.0 and r["values"]["crop_edge_voxels"] == 0
+    low = np.zeros((20, 20, 20), int)
+    low[2:18, 2:18, 2:18] = 1
+    low[3:5, 4:12, 3:5], low[14:16, 4:12, 9:11] = 3, 3
+    assert shape(low, np.eye(4))["il_height_mm"] == 6.0
     assert json.loads((cfg.output_prefix / "details/qc/flags.json").read_text())["flags"] == r["flags"]
     qa = LatsConfig(output_prefix=cfg.output_prefix, timepoints=cfg.timepoints, prior_refine=True, qa_labels=sst / "sst_seg_autofix.nii.gz")
     (cfg.output_prefix / "details/pre_qa").mkdir()
@@ -260,6 +264,17 @@ def test_dark_cut_removes_only_thick_dark_tongue_joined_to_the_outside():
     assert (out[21:27, 15:25, 32:37] > 0).mean() < 0.05, "thick dark lump removed (the opening leaves a few corners)"
     assert (out[18:22, 18:22, 18:22] == 1).all(), "enclosed dark spot kept"
     assert (out[lab == 1] == 1).mean() > 0.99, "thin dark surface layer kept"
+
+
+def test_dark_cut_keeps_the_dark_base_of_the_tongue():
+    lab = np.zeros((30, 30, 40), np.int16)
+    lab[5:25, 5:25, 5:35] = 1
+    img = np.where(lab > 0, 100.0, 5.0) + np.random.default_rng(0).normal(0, 3, lab.shape)
+    img[5:25, 5:25, 5:11] = img[5:25, 18:25, 22:32] = 20.0
+    out = dark_cut(lab, img)
+    assert (out[5:25, 5:25, 5:11] == 1).all(), "dark base kept"
+    assert (out[7:23, 20:25, 24:30] == 0).all(), "dark front above it removed"
+    assert not dark_cut(lab, img, floor=0.0)[7:23, 7:23, 5:9].any()
 
 
 def test_side_shave_takes_the_outer_side_of_vertical_and_superior_longitudinal_only():
@@ -401,8 +416,10 @@ def test_each_muscle_ends_in_one_piece():
     lab = tongue()
     lab[12, 15, 10] = 2                             # a superior longitudinal speck inside vertical
     lab[6, 16, 12] = 4                              # a genioglossus speck
-    out = one_piece(lab)
-    assert out[12, 15, 10] == 1 and out[6, 16, 12] == 1, "specks join the muscle around them"
+    lab[12, 17, 6] = 3                              # an inferior longitudinal speck; its two sides are 72 mm3 each
+    out = one_piece(lab, (1, 1, 1))
+    assert out[12, 15, 10] == 1 and out[6, 16, 12] == 1 and out[12, 17, 6] == 1, "specks join the muscle around them"
+    assert (out[lab == 3] == 3).sum() == 144, "both sides of inferior longitudinal stay"
     assert ((out > 0) == (lab > 0)).all() and (out[lab == 2] == 2).sum() == (lab == 2).sum() - 1
 
 

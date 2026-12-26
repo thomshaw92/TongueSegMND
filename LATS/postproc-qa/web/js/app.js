@@ -1,5 +1,5 @@
 import { readNifti, writeNiftiLabels, gunzipIfNeeded, sameAffine } from './nifti.js';
-import { runPipeline, darkShare, largestPiece, moveRotation, moveVolumes, tongueCentre, qcMetrics, midlinePlane, adjustPlane, lateralCounts, planeMask, shapeChecks, SHAPE_FLAGS, rasOrder, toRas, fromRas } from './postproc.js';
+import { runPipeline, darkShare, largestPiece, moveRotation, moveVolumes, tongueCentre, qcMetrics, midlinePlane, adjustPlane, lateralCounts, planeMask, shapeChecks, SHAPE_FLAGS, outlines, rasOrder, toRas, fromRas } from './postproc.js';
 import * as Q from './qa.js';
 import { brushVoxels, applyTool, artefactFill } from './edit.js';
 
@@ -39,8 +39,9 @@ outside that muscle's own band (its median plus or minus the band's robust SDs, 
 the labels gave it, before the cap and thin), up to the set number of layers; 0 turns a trim
 off. The image is bias-corrected within the tongue first.</p>`,
   dark: `<p><b>Dark cut</b> removes tongue darker than the tongue's median minus the set robust SDs, where the dark region is
-thick (it survives an opening two voxels deep) and joins the outside; 0 turns it off. It measures the bias-corrected image,
-unless <b>measured on the template itself</b> is ticked: then a dark front or base that the bias correction evens out is still
+thick (it survives an opening two voxels deep) and joins the outside; 0 turns it off. Dark pieces centred in the lowest 30% of
+the tongue's height stay: the base of genioglossus is darker than the rest. It measures the bias-corrected image,
+unless <b>measured on the template itself</b> is ticked: then a dark front that the bias correction evens out is still
 found. When the dark cut at 2 SD, measured on the template, would remove more than ${DARK_PROMPT_PCT}% of the corrected
 tongue, this step offers it at the top.</p>`,
   prob: `<p><b>Confidence cut</b>: tongue whose probability (the segmenter's, or the atlas step's when LATS ran it) is below the set value goes to what surrounds it,
@@ -68,7 +69,8 @@ below the genioglossus of its column (columns with none are left alone), farther
 times the median depth of the vertical-genioglossus border, and nearer genioglossus than the rest of vertical becomes
 genioglossus, so vertical follows the genioglossus down to the base instead of tucking forward under it.</p>`,
   onePiece: `<p><b>Each muscle in one piece</b> (on by default; the very last step): vertical, superior longitudinal and
-genioglossus keep their largest piece; smaller pieces join the muscles around them, so the outline stays.</p>`,
+genioglossus keep their largest piece, and inferior longitudinal, which has two sides, loses pieces under 50 mm³. What
+goes joins the muscles around it, so the outline stays.</p>`,
   genio: `<p><b>Genioglossus rules</b>: genioglossus may not form the side of the tongue or lie above vertical in its coronal
 slice, nor reach more than 4 mm in front of vertical or 11 mm in front of superior longitudinal, or in front of both, in
 its sagittal slice. Such voxels are removed; any enclosed by tongue join the other muscles around them.</p>`,
@@ -104,6 +106,9 @@ points to the scan. <b>Left / right</b> and <b>asymmetry</b>: tongue volume eith
 over their mean. <b>Sup-long cap</b>: the share of tongue columns whose top voxel is superior longitudinal. <b>Inf-long
 L/R</b>: the smaller side of inferior longitudinal over the larger. <b>Genioglossus off midline</b>: the mean signed distance
 of genioglossus from the midline (LATS mirror plane only). Flagged values show in orange; LATS's own flags are listed on the Decide step.</p>`,
+  outline: `<p>The tongue in grey, with each separate piece of inferior longitudinal outlined and numbered, largest first. There
+should be two, one low on each side, rising to the front. If something is wrong, write it in the notes with these numbers,
+then press <b>Needs a fix</b> on the Decide step.</p>`,
   view: `<p><b>Segmentation (H)</b> shows or hides the labels. <b>After fixes (B)</b> shows the labels after the fix steps as
 set; untick it to see the template labels before the fixes. <b>Opacity</b> sets how strongly the labels cover the scan.
 <b>Midline</b> shows the white midline (templates).</p><p>The arrows on each view, or + and - with the mouse over a view,
@@ -143,7 +148,9 @@ const STEPS = [
 initials and the time) to derivatives/lats-qa, then loads the next item.</p><p><b>Edit here</b> opens the brushes (see their
 i).</p><p><b>Keep largest piece</b> removes tongue that is not joined to the main piece, such as islands left by editing. It
 counts as a hand edit, and Z undoes it.</p><p><b>Touch up</b> saves the labels first; on a finished template, this reopens it until you include it again. Paste the command into a terminal, fix the labels in ITK-SNAP, save over the
-same file, then press Include (it reloads your edits).</p><p><b>Exclude</b> records the reason; no labels are written. Aim
+same file, then press Include (it reloads your edits).</p><p><b>Needs a fix</b> saves the labels
+with your note of what is wrong, for someone to fix later, and goes to the next item. LATS leaves such templates alone until they
+are included.</p><p><b>Exclude</b> records the reason; no labels are written. Aim
 for under 5 minutes per item.</p>`,
     infoSession: scaleInfo('seg') + LANDMARKS + `<p><b>Include</b> writes this session's labels and a record (rating, notes, your
 initials and the time) to derivatives/lats-qa, then loads the next session. <b>Exclude</b> records the reason. The scan's
@@ -297,7 +304,7 @@ function renderItemBar() {
     + (state.pass === 'session' && w ? `; sessions of ${w} more runs appear once LATS re-applies their templates` : '');
   $('itemList').innerHTML = items.map((it, i) => {
     const s = rec(it).status;
-    return `<option value="${i}"${i === state.idx ? ' selected' : ''}>${s === 'done' ? '[done] ' : s === 'in progress' ? '[open] ' : ''}${it.id}</option>`;
+    return `<option value="${i}"${i === state.idx ? ' selected' : ''}>${s === 'done' ? (rec(it).decision === 'fix' ? '[to fix] ' : '[done] ') : s === 'in progress' ? '[open] ' : ''}${it.id}</option>`;
   }).join('');
   const s = rec().status, chip = $('itemStatus');
   chip.textContent = s === 'done' ? `done: ${rec().decision}` : s;
@@ -305,10 +312,10 @@ function renderItemBar() {
 }
 
 function showAllDone() {
-  const n = passItems().length, w = waitingRuns();
+  const n = passItems().length, w = waitingRuns(), f = passItems().filter(i => rec(i).decision === 'fix').length;
   state.allDone = true; $('stepCard').hidden = true; $('doneCard').hidden = false; $('editPanel').hidden = true; setTool('nav');
   $('doneText').innerHTML = state.pass === 'template'
-    ? `All ${n} templates are done. Next, LATS re-applies them: <code>lats_submit.sh --qa</code> on a cluster, or
+    ? `All ${n} templates are done${f ? `, ${f} of them waiting for a fix` : ''}. Next, LATS re-applies them: <code>lats_submit.sh --qa</code> on a cluster, or
 <code>--qa-labels</code> for one run. LATS re-applies only templates marked include. Then open <b>2. Sessions</b>: every
 session must be checked.`
     : `All ${n} sessions are done.${w ? ` Sessions of ${w} more runs appear once LATS re-applies their templates.` : ''} The
@@ -408,7 +415,7 @@ function loadItem(i) {
         state.frozen = true;
       } catch { r.touched_up = false; }
     }
-    $('notes').value = r.notes || ''; $('dental').checked = !!r.dental_artefact;
+    $('notes').value = r.notes || ''; $('dental').checked = !!r.dental_artefact; $('tongueOnly').checked = !!r.tongue_only;
     $('touchPanel').hidden = !r.touch_pending; $('excludePanel').hidden = true; $('editPanel').hidden = true;
     state.edit = { tool: 'nav', stroke: null, undo: [], muscles: state.edit.muscles }; setTool('nav');
     $('itkCmd').textContent = itkCommand();
@@ -431,7 +438,7 @@ function loadItem(i) {
 }
 
 function loadFailed(it, m) {
-  state.failed = true; state.frozen = false; state.step = steps().length - 1; $('notes').value = rec(it).notes || ''; $('dental').checked = !!rec(it).dental_artefact;
+  state.failed = true; state.frozen = false; state.step = steps().length - 1; $('notes').value = rec(it).notes || ''; $('dental').checked = !!rec(it).dental_artefact; $('tongueOnly').checked = !!rec(it).tongue_only;
   state.latsFlags = []; $('excludeReason').value = rec(it).exclude_reason || 'other (see notes)'; $('flagNote').textContent = ''; $('flagNote').classList.remove('flag');
   renderItemBar(); renderStep();
   $('excludePanel').hidden = false; $('touchPanel').hidden = true; $('editPanel').hidden = true;
@@ -464,6 +471,7 @@ const labelOpacity = () => (state.labelsHidden ? 0 : +$('opacity').value);
 
 async function recompute() {
   if (!state.label) return;
+  state.drawn = null;
   if (state.pass === 'session') { state.corrected = state.raw; state.correctedR = state.rawR; }
   else if (!state.frozen) {
     state.correctedR = runPipeline(state.rawR, state.imageR, state.ras.dims, state.ras.zooms, state.settings, state.probR,
@@ -497,9 +505,11 @@ function updateQc() {
   $('qcAsym').textContent = a ? a.pct.toFixed(1) + '%' : '-';
   const sc = shapes(shownR());
   [['qcCap', sc.capPct.toFixed(1) + '%', 'capPct'], ['qcIl', `${sc.ilRatio.toFixed(2)} (${(sc.ilLeft * vox).toFixed(1)} / ${(sc.ilRight * vox).toFixed(1)} mL)`, 'ilRatio'],
+    ['qcIlH', sc.ilHeightMm === null ? '-' : sc.ilHeightMm.toFixed(1) + ' mm', 'ilHeightMm'],
     ['qcGg', sc.ggOffsetMm === null ? '-' : sc.ggOffsetMm.toFixed(1) + ' mm', 'ggOffsetMm']].forEach(([id, text, k]) => {
-    $(id).textContent = text; $(id).className = sc.ggOffsetMm === null && k === 'ggOffsetMm' ? '' : SHAPE_FLAGS[k](sc[k]) ? 'flag' : 'ok';
+    $(id).textContent = text; $(id).className = sc[k] === null ? '' : SHAPE_FLAGS[k](sc[k]) ? 'flag' : 'ok';
   });
+  drawOutlines();
   $('qcTitle').textContent = state.pass === 'session' ? 'QC of the labels' : `QC ${$('showCorrected').checked ? 'after' : 'before'} the fixes`;
   const f = shapeRecord().shape_flags, lx = state.pass === 'template' && Q.likelyExclude(state.latsFlags);
   const pos = state.pass === 'session' && Q.positionDiffers(state.latsFlags, cur().tp);
@@ -507,6 +517,20 @@ function updateQc() {
     + (pos ? 'Position differs from this person\'s other sessions: compare the jaw and tongue position with theirs before including. ' : '')
     + (f ? `Flags: ${f}. Check them before including.` : 'No flags.');
   $('flagNote').classList.toggle('flag', !!(lx || pos));
+}
+
+const PIECE_COLOURS = ['#5aa9e6', '#f0883e', '#e7e9ee', '#c58af9', '#7ccf8a'];
+function drawOutlines() {
+  $('outlineCard').hidden = stepKey() === 'scans';
+  if ($('outlineCard').hidden || state.drawn === shownR()) return;
+  state.drawn = shownR();
+  $('outlines').innerHTML = outlines(shownR(), state.ras.dims, state.ras.zooms).map(({ view, scale: [sx, sy], box: [x, y, w, h], tongue, pieces }) => {
+    const size = Math.max(w * sx, h * sy) / 7;
+    return `<div><svg viewBox="${(x - 1) * sx} ${(y - 1) * sy} ${(w + 2) * sx} ${(h + 2) * sy}"><g transform="scale(${sx} ${sy})"><path d="${tongue}" fill="#3d414e" shape-rendering="crispEdges"/>`
+      + pieces.map((p, i) => `<path d="${p.d}" fill="none" stroke="${PIECE_COLOURS[i % 5]}" stroke-width="1.6" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`).join('') + '</g>'
+      + pieces.map((p, i) => `<text x="${p.at[0] * sx}" y="${p.at[1] * sy}" font-size="${size}" fill="${PIECE_COLOURS[i % 5]}">${i + 1}</text>`).join('')
+      + `</svg>${view}</div>`;
+  }).join('');
 }
 
 function shapes(labR) {
@@ -518,7 +542,8 @@ function shapes(labR) {
 function shapeRecord() {
   const sc = shapes(state.correctedR);
   const flags = Object.keys(SHAPE_FLAGS).filter(k => SHAPE_FLAGS[k](sc[k]));
-  return { cap_coverage_pct: +sc.capPct.toFixed(1), il_side_ratio: +sc.ilRatio.toFixed(3), gg_offset_mm: sc.ggOffsetMm === null ? null : +sc.ggOffsetMm.toFixed(2),
+  return { cap_coverage_pct: +sc.capPct.toFixed(1), il_side_ratio: +sc.ilRatio.toFixed(3),
+    il_height_mm: sc.ilHeightMm === null ? null : +sc.ilHeightMm.toFixed(2), gg_offset_mm: sc.ggOffsetMm === null ? null : +sc.ggOffsetMm.toFixed(2),
     shape_flags: [...new Set([...flags, ...state.latsFlags])].join(',') };
 }
 
@@ -601,7 +626,7 @@ function renderStep() {
   $('showMidline').checked = s.key !== 'decide'; $('midlineToggle').hidden = !tmpl;
   [...TOGGLES, ...SLIDERS].forEach(id => { $(id).disabled = state.frozen || (id === 'mirror' && !(state.lats && state.probR)) || (id === 'probCut' && !state.probR); });
   if (state.frozen && ['surface', 'smooth'].includes(s.key)) $('stepWhat').textContent = `These labels were edited by hand, so corrections are frozen. Undo the hand edits (step ${list.length}) to change them.`;
-  $('mvReset').disabled = state.frozen; $('frozenRow').hidden = !state.frozen; $('editHere').hidden = !tmpl; $('keepLargest').hidden = !tmpl; $('touchUp').hidden = !tmpl;
+  $('mvReset').disabled = state.frozen; $('frozenRow').hidden = !state.frozen; $('editHere').hidden = !tmpl; $('keepLargest').hidden = !tmpl; $('touchUp').hidden = !tmpl; $('fixRow').hidden = !tmpl;
   if (s.key === 'scans') renderScans();
   renderGrades();
   $('backStep').disabled = state.step === 0;
@@ -629,7 +654,8 @@ const serial = (f) => { const p = saving.then(f); saving = p.catch(() => {}); re
 
 const itemFields = () => {
   const tmpl = state.pass === 'template', ids = { applied_sha256: tmpl ? null : cur().appliedSha, labels_in_sha256: cur().labelsInSha,
-    template_sha256: tmpl ? cur().templateSha : null, notes: $('notes').value, dental_artefact: $('dental').checked };
+    template_sha256: tmpl ? cur().templateSha : null, notes: $('notes').value, dental_artefact: $('dental').checked,
+    tongue_only: $('tongueOnly').checked };
   if (!state.label) return ids;
   const a = asymmetry();
   return { steps: tmpl ? state.settings : null, options_changed: tmpl ? optionsChanged(state.settings) : null, midline: midlineRecord(),
@@ -747,16 +773,19 @@ function missingRating() {
   status(m); alert(m); return true;
 }
 
-async function include() {
-  if (!state.label || state.busy || !needRater() || missingRating()) return;
+async function include(decision = 'include') {
+  if (!state.label || state.busy || !needRater()) return;
   const it = cur(), g = rec(it).seg_quality_final;
-  if (g <= 2 && !confirm(`The labels on ${it.id} are rated ${g} (${Q.SCALES.seg[g][0].replace(/\.$/, '')}), a fail. Include them anyway?`)) return;
+  if (decision === 'fix') {
+    if (!$('notes').value.trim()) { status('Write what is wrong in the notes first, then press Needs a fix.'); $('notes').focus(); return; }
+  } else if (missingRating()) return;
+  else if (g <= 2 && !confirm(`The labels on ${it.id} are rated ${g} (${Q.SCALES.seg[g][0].replace(/\.$/, '')}), a fail. Include them anyway?`)) return;
   state.busy = true;
   try {
     await busy(async () => {
       if (!(await onDiskOk(it))) return;
       if (rec(it).touch_pending) { if (!(await reloadEdit())) return; } else await saveLabels(it);
-      await finish({ decision: 'include', exclude_reason: null, labels: it.labels, touch_pending: false }, 'include');
+      await finish({ decision, exclude_reason: null, labels: it.labels, touch_pending: false }, decision);
     });
   } catch { /* shown by writeFile or unchangedOnDisk */ } finally { state.busy = false; }
 }
@@ -1091,9 +1120,11 @@ $('opacity').addEventListener('input', setOpacity);
 $('toggleSeg').addEventListener('click', () => { toggleSeg(); $('toggleSeg').blur(); });
 $('notes').addEventListener('change', () => state.label && edit({}, 'notes'));
 $('dental').addEventListener('change', () => state.label && edit({}, $('dental').checked ? 'dental artefact noted' : 'dental artefact cleared'));
+$('tongueOnly').addEventListener('change', () => state.label && edit({}, $('tongueOnly').checked ? 'whole tongue only' : 'muscle labels usable'));
 document.querySelectorAll('.toExclude').forEach(b => b.addEventListener('click', async () => {
   $('excludeReason').value = 'MRI unusable'; await goStep(steps().length - 1); $('excludePanel').hidden = false; $('touchPanel').hidden = true; }));
-$('include').addEventListener('click', include);
+$('include').addEventListener('click', () => include());
+$('needsFix').addEventListener('click', () => include('fix'));
 $('touchUp').addEventListener('click', touchUp);
 $('reloadEdit').addEventListener('click', () => busy(reloadEdit));
 $('undoTouch').addEventListener('click', undoTouch);
