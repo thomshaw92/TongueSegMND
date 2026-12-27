@@ -1,5 +1,5 @@
 // Minimal NIfTI-1 read/write. readNifti takes a decompressed ArrayBuffer and returns
-// voxel data in C order (z fastest), as postproc.js and reference/postproc_ref.py expect.
+// voxel data in C order (z fastest), as postproc.js expects.
 
 const DT = { 2: Uint8Array, 4: Int16Array, 8: Int32Array, 16: Float32Array, 64: Float64Array, 256: Int8Array, 512: Uint16Array, 768: Uint32Array };
 

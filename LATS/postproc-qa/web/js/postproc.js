@@ -1,25 +1,9 @@
-// Tongue segmentation post-processing; must match reference/postproc_ref.py voxel for voxel.
+// What the QA app measures and draws. The fixes themselves are LATS's (lats/nodes/autofix.py).
 // Volumes are flat typed arrays in C order: idx = (x*ny + y)*nz + z.
 // Labels: 0 bg, 1 vertical, 2 superior-long, 3 inferior-long, 4 genioglossus.
 
-export const SUPLONG = 2, VERTICAL = 1, INFLONG = 3, GENIO = 4;
-export const LABELS = [1, 2, 3, 4];
-export const CORE = [1, 3, 4];
-
-const idx = (x, y, z, ny, nz) => (x * ny + y) * nz + z;
-
-export function erode6(m, dims) {
-  const [nx, ny, nz] = dims, sx = ny * nz, sy = nz, out = new Uint8Array(m.length);
-  for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++) for (let z = 0; z < nz; z++) {
-    const i = idx(x, y, z, ny, nz);
-    if (!m[i]) continue;
-    const keep = (x > 0 && m[i - sx]) && (x < nx - 1 && m[i + sx]) &&
-      (y > 0 && m[i - sy]) && (y < ny - 1 && m[i + sy]) &&
-      (z > 0 && m[i - 1]) && (z < nz - 1 && m[i + 1]);
-    out[i] = keep ? 1 : 0;
-  }
-  return out;
-}
+const SUPLONG = 2, INFLONG = 3, GENIO = 4;
+const CORE = [1, 3, 4];
 
 // The connected pieces of a mask, as voxel lists, in the order their first voxels come.
 function components(mask, dims) {
@@ -42,56 +26,13 @@ function components(mask, dims) {
   return comps;
 }
 
-export function majorCC(mask, dims, frac = 0.25, minSize = 0, one = false) {
-  const comps = components(mask, dims), big = comps.reduce((b, c) => Math.max(b, c.length), 0);
-  const out = new Uint8Array(mask.length), keep = Math.max(frac * big, minSize);
-  for (const c of comps) if (c.length >= keep) { for (const i of c) out[i] = 1; if (one) break; }
+export function largestPiece(labels, dims) {
+  const comps = components(Uint8Array.from(labels, v => (v > 0 ? 1 : 0)), dims), out = new Int32Array(labels.length);
+  for (const i of comps.reduce((b, c) => (c.length > b.length ? c : b), [])) out[i] = labels[i];
   return out;
 }
 
-export function edt(mask, dims, zooms) {
-  const N = mask.length, INF = 1e20, f = new Float64Array(N);
-  for (let i = 0; i < N; i++) f[i] = mask[i] ? INF : 0;
-  dtAxis(f, dims, 2, zooms[2] * zooms[2]);
-  dtAxis(f, dims, 1, zooms[1] * zooms[1]);
-  dtAxis(f, dims, 0, zooms[0] * zooms[0]);
-  const out = new Float32Array(N);
-  for (let i = 0; i < N; i++) out[i] = Math.sqrt(f[i]);
-  return out;
-}
-
-function dtAxis(f, dims, axis, sp2) {
-  const [nx, ny, nz] = dims;
-  const n = dims[axis];
-  const stride = axis === 0 ? ny * nz : axis === 1 ? nz : 1;
-  const a1 = axis === 0 ? 1 : 0, a2 = axis === 0 ? 2 : (axis === 1 ? 2 : 1);
-  const d = [nx, ny, nz];
-  const line = new Float64Array(n), out = new Float64Array(n);
-  const v = new Int32Array(n), z = new Float64Array(n + 1);
-  for (let i1 = 0; i1 < d[a1]; i1++) for (let i2 = 0; i2 < d[a2]; i2++) {
-    const c = [0, 0, 0]; c[a1] = i1; c[a2] = i2;
-    const base = c[0] * ny * nz + c[1] * nz + c[2];
-    for (let q = 0; q < n; q++) line[q] = f[base + q * stride];
-    let k = 0; v[0] = 0; z[0] = -1e30; z[1] = 1e30;
-    for (let q = 1; q < n; q++) {
-      let s;
-      while (true) {
-        const p = v[k];
-        s = ((line[q] + q * q * sp2) - (line[p] + p * p * sp2)) / (2 * sp2 * (q - p));
-        if (s <= z[k]) k--; else break;
-      }
-      k++; v[k] = q; z[k] = s; z[k + 1] = 1e30;
-    }
-    k = 0;
-    for (let q = 0; q < n; q++) {
-      while (z[k + 1] < q) k++;
-      const dd = q - v[k]; out[q] = dd * dd * sp2 + line[v[k]];
-    }
-    for (let q = 0; q < n; q++) f[base + q * stride] = out[q];
-  }
-}
-
-export function fillNearest(labels, holes, dims, ban = -1, background = false) {
+export function fillNearest(labels, holes, dims) {
   const [nx, ny, nz] = dims, sx = ny * nz, sy = nz;
   const out = Int32Array.from(labels);
   const todo = Uint8Array.from(holes);
@@ -106,7 +47,7 @@ export function fillNearest(labels, holes, dims, ban = -1, background = false) {
       if (x > 0) nb.push(i - sx); if (x < nx - 1) nb.push(i + sx);
       if (y > 0) nb.push(i - sy); if (y < ny - 1) nb.push(i + sy);
       if (z > 0) nb.push(i - 1); if (z < nz - 1) nb.push(i + 1);
-      for (const j of nb) { const lv = out[j]; if ((lv > 0 || (background && !todo[j])) && lv !== ban) counts.set(lv, (counts.get(lv) || 0) + 1); }
+      for (const j of nb) { const lv = out[j]; if (lv > 0) counts.set(lv, (counts.get(lv) || 0) + 1); }
       if (counts.size) {
         let best = -1, bc = -1;
         for (const k of [...counts.keys()].sort((a, b) => a - b)) if (counts.get(k) > bc) { bc = counts.get(k); best = k; }
@@ -120,7 +61,6 @@ export function fillNearest(labels, holes, dims, ban = -1, background = false) {
 }
 
 const median = (a) => { const s = Float64Array.from(a).sort(); const n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
-function quantile(a, q) { const s = Float64Array.from(a).sort(); const pos = q * (s.length - 1), lo = Math.floor(pos), hi = Math.ceil(pos); return s[lo] + (s[hi] - s[lo]) * (pos - lo); }
 
 export function tissueBand(image, labels, k = 1.5) {
   const core = [];
@@ -131,412 +71,6 @@ export function tissueBand(image, labels, k = 1.5) {
   return [med - k * mad, med + k * mad];
 }
 
-// Gradient along one axis, as numpy.gradient: central differences inside, one-sided at the two ends.
-function gradAxis(f, dims, axis, sp) {
-  const [, ny, nz] = dims, n = dims[axis], stride = axis === 0 ? ny * nz : axis === 1 ? nz : 1, out = new Float64Array(f.length);
-  for (let i = 0; i < f.length; i++) {
-    const c = axis === 0 ? Math.floor(i / (ny * nz)) : axis === 1 ? Math.floor(i / nz) % ny : i % nz;
-    out[i] = c === 0 ? (f[i + stride] - f[i]) / sp : c === n - 1 ? (f[i] - f[i - stride]) / sp : (f[i + stride] - f[i - stride]) / (2 * sp);
-  }
-  return out;
-}
-
-// Superior longitudinal as an even layer under the dorsum it covers: inside vertical and superior longitudinal, voxels
-// whose nearest tongue surface is superior longitudinal facing up (under maxDeg) become superior longitudinal down to the
-// depth that keeps its volume there, and vertical below. The back and sides are left alone.
-export function slLayer(labels, dims, zooms, maxDeg = 60) {
-  const N = labels.length, fg = Uint8Array.from(labels, v => (v > 0 ? 1 : 0)), er = erode6(fg, dims);
-  const surf = Uint8Array.from(fg, (v, i) => (v && !er[i] ? 1 : 0));
-  const sm = gaussianBlur(fg, dims, zooms.map(z => 1.5 / z)), g = [0, 1, 2].map(a => gradAxis(sm, dims, a, zooms[a]));
-  const c = Math.cos(maxDeg * Math.PI / 180), up = new Uint8Array(N);
-  let any = false;
-  for (let i = 0; i < N; i++) {
-    if (surf[i] && labels[i] === SUPLONG && -g[2][i] >= c * Math.sqrt(g[0][i] ** 2 + g[1][i] ** 2 + g[2][i] ** 2) + 1e-9) { up[i] = 1; any = true; }
-  }
-  if (!any) return Int32Array.from(labels);
-  const depth = edt(Uint8Array.from(surf, v => 1 - v), dims, zooms), dUp = edt(Uint8Array.from(up, v => 1 - v), dims, zooms);
-  const zone = new Uint8Array(N), inZone = [];
-  let n = 0;
-  for (let i = 0; i < N; i++) {
-    if ((labels[i] === VERTICAL || labels[i] === SUPLONG) && dUp[i] <= depth[i] + 1e-4) {
-      zone[i] = 1; inZone.push(depth[i]); if (labels[i] === SUPLONG) n++;
-    }
-  }
-  if (!n) return Int32Array.from(labels);
-  const t = Float32Array.from(inZone).sort()[n - 1], out = Int32Array.from(labels);
-  for (let i = 0; i < N; i++) if (zone[i]) out[i] = depth[i] <= t ? SUPLONG : VERTICAL;
-  return out;
-}
-
-// Genioglossus lies only under vertical: genioglossus within mm of superior longitudinal becomes vertical.
-export function genioGap(labels, dims, zooms, mm = 4.0) {
-  if (!labels.some(v => v === SUPLONG)) return Int32Array.from(labels);
-  const d = edt(Uint8Array.from(labels, v => (v === SUPLONG ? 0 : 1)), dims, zooms);
-  return Int32Array.from(labels, (v, i) => (v === GENIO && d[i] <= mm + 1e-3 ? VERTICAL : v));
-}
-
-// Vertical does not hook under genioglossus: vertical below the genioglossus of its column and farther from superior
-// longitudinal than k times the median distance of the vertical-genioglossus border becomes genioglossus; columns with
-// no genioglossus are left alone, and only voxels nearer genioglossus than the rest of vertical change.
-export function unhook(labels, dims, zooms, k = 1.25) {
-  const [nx, ny, nz] = dims, out = Int32Array.from(labels);
-  if (!labels.some(v => v === SUPLONG)) return out;
-  const nearV = dilate6(Uint8Array.from(labels, v => (v === VERTICAL ? 1 : 0)), dims), edge = [];
-  const d = edt(Uint8Array.from(labels, v => (v === SUPLONG ? 0 : 1)), dims, zooms);
-  for (let i = 0; i < labels.length; i++) if (labels[i] === GENIO && nearV[i]) edge.push(d[i]);
-  if (!edge.length) return out;
-  const thr = k * median(edge) + 1e-3, cand = new Uint8Array(labels.length);
-  for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++) {
-    const b = (x * ny + y) * nz;
-    let low = 0;   // 0 where the column has no genioglossus
-    for (let z = 0; z < nz; z++) if (labels[b + z] === GENIO) { low = z; break; }
-    for (let z = 0; z < low; z++) if (labels[b + z] === VERTICAL && d[b + z] > thr) cand[b + z] = 1;
-  }
-  const rest = Uint8Array.from(labels, (v, i) => (v === VERTICAL && !cand[i] ? 0 : 1));
-  if (!cand.some(v => v) || rest.every(v => v)) return out;
-  const toG = edt(Uint8Array.from(labels, v => (v === GENIO ? 0 : 1)), dims, zooms), toV = edt(rest, dims, zooms);
-  for (let i = 0; i < labels.length; i++) if (cand[i] && toG[i] < toV[i] - 1e-3) out[i] = GENIO;   // nearer genioglossus than the other vertical
-  return out;
-}
-
-// Smooths the boundaries between the muscles (the outline stays): a tongue voxel takes the muscle with the largest
-// Gaussian-weighted share of its neighbourhood, keeping its own on a tie.
-export function smoothMuscles(labels, dims, zooms, sigmaMm = 1.0) {
-  const out = Int32Array.from(labels);
-  if (!labels.some(v => v > 0)) return out;
-  const s = zooms.map(z => sigmaMm / z), w = LABELS.map(k => gaussianBlur(Uint8Array.from(labels, v => (v === k ? 1 : 0)), dims, s));
-  for (let i = 0; i < labels.length; i++) {
-    if (labels[i] <= 0) continue;
-    let b = 0;
-    for (let j = 1; j < LABELS.length; j++) if (w[j][i] > w[b][i]) b = j;
-    if (w[b][i] > w[Math.min(Math.max(labels[i], 1), LABELS.length) - 1][i] + 1e-9) out[i] = LABELS[b];
-  }
-  return out;
-}
-
-export function thinSuplong(labels, dims, zooms, keepFrac = 0.9) {
-  const out = Int32Array.from(labels);
-  const fg = new Uint8Array(out.length);
-  for (let i = 0; i < out.length; i++) fg[i] = out[i] > 0 ? 1 : 0;
-  const depth = edt(fg, dims, zooms);
-  const sld = [];
-  for (let i = 0; i < out.length; i++) if (out[i] === SUPLONG) sld.push(depth[i]);
-  if (!sld.length) return out;
-  const t = quantile(sld, keepFrac);
-  const re = new Uint8Array(out.length);
-  for (let i = 0; i < out.length; i++) if (out[i] === SUPLONG && depth[i] > t) { re[i] = 1; out[i] = 0; }
-  return fillNearest(fillNearest(out, re, dims, SUPLONG), re, dims);
-}
-
-export function suplongInferiorClip(labels, dims) {
-  const [nx, ny, nz] = dims;
-  const out = Int32Array.from(labels);
-  let zmin = Infinity;
-  const topV = new Int32Array(nx * ny).fill(-1);   // highest vertical voxel in each column
-  for (let i = 0; i < out.length; i++) if (out[i] === VERTICAL) { const z = i % nz, c = (i - z) / nz; if (z < zmin) zmin = z; if (z > topV[c]) topV[c] = z; }
-  if (!isFinite(zmin)) return out;
-  const below = new Uint8Array(out.length);
-  for (let i = 0; i < out.length; i++) { const z = i % nz; if (out[i] === SUPLONG && (z < zmin || z < topV[(i - z) / nz])) { below[i] = 1; out[i] = 0; } }
-  return fillNearest(out, below, dims, SUPLONG);
-}
-
-// Superior longitudinal as a cap over the whole dorsum: wherever vertical tops a column, out to the edges, its top voxels
-// become superior longitudinal at the cap's median thickness.
-// Columns whose top surface is steeper than maxDeg (the back or sides of the tongue): along x or y, the gentler of the
-// height steps to the two neighbouring tongue columns, in mm. top is -1 where a column has no tongue.
-export function steepColumns(top, dims, zooms, maxDeg = 60) {
-  const [nx, ny] = dims, lim = Math.tan(maxDeg * Math.PI / 180), steep = new Uint8Array(nx * ny);
-  for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++) {
-    const c = x * ny + y;
-    if (top[c] < 0) continue;
-    for (const [along, a, b] of [[0, x > 0 ? c - ny : -1, x < nx - 1 ? c + ny : -1], [1, y > 0 ? c - 1 : -1, y < ny - 1 ? c + 1 : -1]]) {
-      const s = [a, b].filter(d => d >= 0 && top[d] >= 0).map(d => Math.abs(top[c] - top[d]) * zooms[2] / zooms[along]);
-      if (s.length && Math.min(...s) > lim) steep[c] = 1;
-    }
-  }
-  return steep;
-}
-
-export function slCap(labels, dims, zooms = [1, 1, 1]) {
-  const [nx, ny, nz] = dims, out = Int32Array.from(labels);
-  const top = new Int32Array(nx * ny).fill(-1), tl = new Int32Array(nx * ny), cap = new Uint8Array(nx * ny);
-  for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++) {
-    const b = (x * ny + y) * nz;
-    for (let z = nz - 1; z >= 0; z--) if (labels[b + z] > 0) { top[x * ny + y] = z; tl[x * ny + y] = labels[b + z]; break; }
-    cap[x * ny + y] = tl[x * ny + y] === SUPLONG ? 1 : 0;
-  }
-  const runs = [];
-  for (let c = 0; c < nx * ny; c++) {
-    if (!cap[c]) continue;
-    let z = top[c], n = 0;
-    while (z >= 0 && labels[c * nz + z] === SUPLONG) { n++; z--; }
-    runs.push(n);
-  }
-  if (!runs.length) return out;
-  runs.sort((a, b) => a - b);
-  const t = runs[Math.floor((runs.length - 1) / 2)];
-  let floor = Infinity;   // the cap never reaches below the lowest vertical voxel
-  for (let i = 0; i < labels.length; i++) if (labels[i] === VERTICAL && i % nz < floor) floor = i % nz;
-  if (!isFinite(floor)) floor = 0;
-  const steep = steepColumns(top, dims, zooms);
-  for (let c = 0; c < nx * ny; c++) {
-    if ((tl[c] !== VERTICAL && tl[c] !== GENIO) || steep[c]) continue;
-    for (let z = Math.max(top[c] - t + 1, floor); z <= top[c]; z++) if (out[c * nz + z] === VERTICAL || out[c * nz + z] === GENIO) out[c * nz + z] = SUPLONG;
-  }
-  return out;
-}
-
-export function surfaceTrim(labels, image, dims, lo, hi, iters = 6, which = LABELS) {
-  const out = Int32Array.from(labels);
-  const nt = new Uint8Array(out.length);
-  for (let i = 0; i < out.length; i++) nt[i] = (image[i] < lo || image[i] > hi) ? 1 : 0;
-  const inWhich = (v) => which.includes(v);
-  for (let it = 0; it < iters; it++) {
-    const fg = new Uint8Array(out.length);
-    for (let i = 0; i < out.length; i++) fg[i] = out[i] > 0 ? 1 : 0;
-    const er = erode6(fg, dims);
-    let any = false;
-    const kill = new Uint8Array(out.length);
-    for (let i = 0; i < out.length; i++) if (fg[i] && !er[i] && nt[i] && out[i] > 0 && inWhich(out[i])) { kill[i] = 1; any = true; }
-    if (!any) break;
-    for (let i = 0; i < out.length; i++) if (kill[i]) out[i] = 0;
-  }
-  return out;
-}
-
-// Drops pieces under a quarter of each muscle's largest (inferior longitudinal: under 50 mm3) to what surrounds them.
-export function cleanLabels(labels, dims, zooms) {
-  const out = new Int32Array(labels.length), ilMin = Math.ceil(50 / (zooms[0] * zooms[1] * zooms[2]));
-  for (const k of LABELS) {
-    const m = new Uint8Array(labels.length);
-    let any = false;
-    for (let i = 0; i < labels.length; i++) if (labels[i] === k) { m[i] = 1; any = true; }
-    if (!any) continue;
-    const d = k === INFLONG ? majorCC(m, dims, 0, ilMin) : majorCC(m, dims, 0.25);
-    for (let i = 0; i < labels.length; i++) if (d[i]) out[i] = k;
-  }
-  const holes = new Uint8Array(labels.length);
-  let anyHole = false;
-  for (let i = 0; i < labels.length; i++) if (labels[i] > 0 && out[i] === 0) { holes[i] = 1; anyHole = true; }
-  return anyHole ? fillNearest(out, holes, dims, -1, true) : out;
-}
-
-function gaussianKernel(sigma) {
-  const radius = Math.max(1, Math.floor(4.0 * sigma + 0.5));
-  const k = new Float64Array(2 * radius + 1);
-  let s = 0;
-  for (let r = -radius; r <= radius; r++) { const w = Math.exp(-(r * r) / (2 * sigma * sigma)); k[r + radius] = w; s += w; }
-  for (let i = 0; i < k.length; i++) k[i] /= s;
-  return k;
-}
-
-function gaussianBlur(mask, dims, sigmas) {
-  let x = Float64Array.from(mask);
-  for (let axis = 0; axis < 3; axis++) { const kern = gaussianKernel(sigmas[axis]); x = conv1dReflect(x, dims, axis, kern, (kern.length - 1) / 2); }
-  return x;
-}
-
-function conv1dReflect(f, dims, axis, kern, pad) {
-  const [nx, ny, nz] = dims, n = dims[axis];
-  const stride = axis === 0 ? ny * nz : axis === 1 ? nz : 1;
-  const a1 = axis === 0 ? 1 : 0, a2 = axis === 0 ? 2 : (axis === 1 ? 2 : 1);
-  const d = [nx, ny, nz], out = new Float64Array(f.length), line = new Float64Array(n);
-  const refl = (q) => { // edge repeated, as scipy.ndimage 'reflect' in LATS: abc -> ...cba|abc|cba...
-    const p = 2 * n, m = ((q % p) + p) % p; return m < n ? m : p - 1 - m;
-  };
-  for (let i1 = 0; i1 < d[a1]; i1++) for (let i2 = 0; i2 < d[a2]; i2++) {
-    const c = [0, 0, 0]; c[a1] = i1; c[a2] = i2;
-    const base = c[0] * ny * nz + c[1] * nz + c[2];
-    for (let q = 0; q < n; q++) line[q] = f[base + q * stride];
-    for (let q = 0; q < n; q++) {
-      let acc = 0;
-      for (let t = 0; t < kern.length; t++) acc += kern[t] * line[refl(q + t - pad)];
-      out[base + q * stride] = acc;
-    }
-  }
-  return out;
-}
-
-export function followDorsum(pre, post, dims) {
-  const [nx, ny, nz] = dims, out = Int32Array.from(post);
-  for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++) {
-    const b = (x * ny + y) * nz;
-    let p0 = -1, p1 = -1, q0 = -1, q1 = -1;
-    for (let z = 0; z < nz; z++) {
-      if (pre[b + z] > 0) { if (p0 < 0) p0 = z; p1 = z; }
-      if (post[b + z] > 0) { if (q0 < 0) q0 = z; q1 = z; }
-    }
-    if (p0 < 0 || q0 < 0) continue;
-    for (let z = q0; z <= q1; z++) {
-      if (post[b + z] === 0) continue;
-      const zs = p0 + (q1 > q0 ? Math.floor((z - q0) * (p1 - p0) / (q1 - q0) + 0.5) : 0);
-      if (pre[b + zs] > 0) out[b + z] = pre[b + zs];
-    }
-  }
-  return out;
-}
-
-// Smooths the outline by removal only: tongue where the blurred outline is under half goes; the rest keeps its label.
-export function smoothLabels(labels, dims, zooms, sigmaMm = 2.0) {
-  const outline = gaussianBlur(Uint8Array.from(labels, v => (v > 0 ? 1 : 0)), dims, zooms.map(z => sigmaMm / z));
-  return Int32Array.from(labels, (v, i) => (outline[i] >= 0.5 ? v : 0));
-}
-
-// Intensity band of one muscle: median +- k robust SD of its interior (2+ voxels deep).
-export function muscleBand(image, labels, dims, label, k = 2) {
-  const m = Uint8Array.from(labels, v => (v === label ? 1 : 0)), inner = erode6(erode6(m, dims), dims);
-  let n = 0, nm = 0;
-  for (let i = 0; i < m.length; i++) { n += inner[i]; nm += m[i]; }
-  if (!nm) return [-Infinity, Infinity];
-  const vals = [];
-  for (let i = 0; i < m.length; i++) if (n >= 50 ? inner[i] : m[i]) vals.push(image[i]);
-  const med = median(vals), sd = median(vals.map(v => Math.abs(v - med))) / 0.6745 + 1e-6;
-  return [med - k * sd, med + k * sd];
-}
-
-// No inferior longitudinal above the lowest superior longitudinal voxel of its column, or in the top quarter of its
-// coronal slice's tongue; those join their neighbours.
-export function orderInflong(labels, dims) {
-  const [nx, ny, nz] = dims, out = Int32Array.from(labels), holes = new Uint8Array(labels.length);
-  const top = new Int32Array(ny).fill(nz - 1), bot = new Int32Array(ny);
-  for (let y = 0; y < ny; y++) {
-    let lo = nz, hi = -1;
-    for (let x = 0; x < nx; x++) for (let z = 0; z < nz; z++) if (labels[(x * ny + y) * nz + z] > 0) { if (z < lo) lo = z; if (z > hi) hi = z; }
-    if (hi >= 0) { top[y] = hi; bot[y] = lo; }
-  }
-  for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++) {
-    const b = (x * ny + y) * nz, q = top[y] - 0.25 * (top[y] - bot[y]);
-    let low = nz;
-    for (let z = 0; z < nz; z++) if (labels[b + z] === SUPLONG) { low = z; break; }
-    for (let z = 0; z < nz; z++) if (labels[b + z] === INFLONG && (z > low || z > q)) { holes[b + z] = 1; out[b + z] = 0; }
-  }
-  return fillNearest(out, holes, dims, INFLONG);
-}
-
-// Vertical, superior longitudinal and genioglossus keep their largest piece, inferior longitudinal its pieces of
-// 50 mm3 or more; the rest joins the muscles around it.
-export function onePiece(labels, dims, zooms) {
-  const keep = Int32Array.from(labels), holes = new Uint8Array(labels.length);
-  const ilMin = Math.ceil(50 / (zooms[0] * zooms[1] * zooms[2]));
-  let any = false;
-  for (const k of LABELS) {
-    const m = Uint8Array.from(labels, v => (v === k ? 1 : 0));
-    const stay = k === INFLONG ? majorCC(m, dims, 0, ilMin) : majorCC(m, dims, 1.0, 0, true);
-    if (!stay.some(v => v)) continue;
-    for (let i = 0; i < m.length; i++) if (m[i] && !stay[i]) { keep[i] = 0; holes[i] = 1; any = true; }
-  }
-  return any ? fillNearest(keep, holes, dims) : Int32Array.from(labels);
-}
-
-export function largestPiece(labels, dims) {
-  const keep = majorCC(Uint8Array.from(labels, v => (v > 0 ? 1 : 0)), dims, 1.0, 0, true);
-  return Int32Array.from(labels, (v, i) => (keep[i] ? v : 0));
-}
-
-function dilate6(m, dims) {
-  const [nx, ny, nz] = dims, sx = ny * nz, out = Uint8Array.from(m);
-  for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++) for (let z = 0; z < nz; z++) {
-    const i = idx(x, y, z, ny, nz);
-    if (!m[i] && ((x > 0 && m[i - sx]) || (x < nx - 1 && m[i + sx]) || (y > 0 && m[i - nz]) || (y < ny - 1 && m[i + nz]) ||
-      (z > 0 && m[i - 1]) || (z < nz - 1 && m[i + 1]))) out[i] = 1;
-  }
-  return out;
-}
-
-// Removes thick dark tongue that joins the outside, except pieces centred in the lowest floor of the tongue's height: the
-// base of genioglossus is darker than the rest.
-export function darkCut(labels, image, dims, k = 3, floor = 0.35) {
-  const nz = dims[2], fg = Uint8Array.from(labels, v => (v > 0 ? 1 : 0)), [lo] = muscleBand(image, fg, dims, 1, k);
-  const dark = dilate6(dilate6(erode6(erode6(Uint8Array.from(fg, (f, i) => (f && image[i] < lo ? 1 : 0)), dims), dims), dims), dims);
-  const seen = reach(Uint8Array.from(fg, f => 1 - f), Uint8Array.from(fg, (f, i) => (!f || dark[i] ? 1 : 0)), dims);
-  const out = Int32Array.from(labels), left = Uint8Array.from(dark, (d, i) => (d && seen[i] ? 1 : 0));
-  let lowest = nz, highest = 0;
-  fg.forEach((f, i) => { if (f) { lowest = Math.min(lowest, i % nz); highest = Math.max(highest, i % nz); } });
-  for (let s = 0; s < left.length; s++) if (left[s]) {
-    const piece = reach(new Uint8Array(left.length).fill(1, s, s + 1), left, dims), at = [];
-    piece.forEach((p, i) => { if (p) { at.push(i); left[i] = 0; } });
-    if (at.reduce((sum, i) => sum + i % nz, 0) / at.length >= lowest + floor * (highest - lowest)) for (const i of at) out[i] = 0;
-  }
-  return out;
-}
-
-export function darkShare(labels, image, dims, k = 2) {
-  const cut = darkCut(labels, image, dims, k);
-  let fg = 0, gone = 0;
-  for (let i = 0; i < labels.length; i++) if (labels[i] > 0) { fg++; if (!cut[i]) gone++; }
-  return Math.round(10000 * gone / Math.max(fg, 1)) / 100;
-}
-
-// Voxels of allowed 6-connected to seed (seed inside allowed).
-function reach(seed, allowed, dims) {
-  const [nx, ny, nz] = dims, sx = ny * nz, out = Uint8Array.from(seed, (s, i) => (s && allowed[i] ? 1 : 0)), q = new Int32Array(seed.length);
-  let head = 0, tail = 0;
-  for (let i = 0; i < out.length; i++) if (out[i]) q[tail++] = i;
-  while (head < tail) {
-    const i = q[head++], z = i % nz, y = ((i - z) / nz) % ny, x = Math.floor(i / sx);
-    for (const [ok, j] of [[x > 0, i - sx], [x < nx - 1, i + sx], [y > 0, i - nz], [y < ny - 1, i + nz], [z > 0, i - 1], [z < nz - 1, i + 1]])
-      if (ok && !out[j] && allowed[j]) { out[j] = 1; q[tail++] = j; }
-  }
-  return out;
-}
-
-export function genioRules(labels, dims, zooms) {
-  const [nx, ny, nz] = dims, xs = [];
-  let any = false;
-  for (let i = 0; i < labels.length; i++) { if (labels[i] > 0) xs.push(Math.floor(i / (ny * nz))); if (labels[i] === GENIO) any = true; }
-  if (!any) return labels;
-  const mid = median(xs), right = new Float64Array(ny).fill(-Infinity), left = new Float64Array(ny).fill(Infinity),
-    vz = new Float64Array(ny).fill(-Infinity), vy = new Float64Array(nx).fill(-Infinity), sy = new Float64Array(nx).fill(-Infinity);
-  for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++) for (let z = 0; z < nz; z++) {
-    const v = labels[idx(x, y, z, ny, nz)];
-    if (v > 0 && v !== GENIO) { if (x >= mid) right[y] = Math.max(right[y], x); else left[y] = Math.min(left[y], x); }
-    if (v === VERTICAL) { vz[y] = Math.max(vz[y], z); vy[x] = Math.max(vy[x], y); }
-    if (v === SUPLONG) sy[x] = Math.max(sy[x], y);
-  }
-  const out = Int32Array.from(labels), bad = new Uint8Array(labels.length);
-  let n = 0;
-  for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++) for (let z = 0; z < nz; z++) {
-    const i = idx(x, y, z, ny, nz);
-    if (labels[i] !== GENIO) continue;
-    const side = x >= mid ? isFinite(right[y]) && (x - right[y]) * zooms[0] > 0.5 : isFinite(left[y]) && (left[y] - x) * zooms[0] > 0.5;
-    if (side || (isFinite(vz[y]) && z > vz[y]) || (isFinite(vy[x]) && (y - vy[x]) * zooms[1] > 4) || (isFinite(sy[x]) && (y - sy[x]) * zooms[1] > 11) ||
-      (isFinite(Math.max(vy[x], sy[x])) && y > Math.max(vy[x], sy[x]))) {
-      bad[i] = 1; out[i] = 0; n++;
-    }
-  }
-  if (!n) return labels;
-  const edge = Uint8Array.from(out, (v, i) => { const z = i % nz, y = ((i - z) / nz) % ny, x = Math.floor(i / (ny * nz)); return x === 0 || y === 0 || z === 0 || x === nx - 1 || y === ny - 1 || z === nz - 1; });
-  const outside = reach(edge, Uint8Array.from(out, v => (v ? 0 : 1)), dims);
-  const enclosed = Uint8Array.from(bad, (b, i) => (b && !outside[i] ? 1 : 0));
-  return enclosed.some(v => v) ? fillNearest(out, enclosed, dims, GENIO) : out;
-}
-
-// The outermost side voxel of vertical and superior longitudinal (background next to it left or right) goes.
-export function shaveSide(labels, dims) {
-  const [nx, ny, nz] = dims, sx = ny * nz;
-  return Int32Array.from(labels, (v, i) => {
-    const x = Math.floor(i / sx);
-    return (v === VERTICAL || v === SUPLONG) && x > 0 && x < nx - 1 && (!labels[i - sx] || !labels[i + sx]) ? 0 : v;
-  });
-}
-
-// Removes vertical with no mirror partner across the midline plane where the tongue probability is low.
-export function mirrorCut(labels, dims, zooms, affine, { point, normal }, tongueProb, distMm = 2, prob = 0.9999) {
-  const [nx, ny, nz] = dims, len = Math.hypot(...normal), n = normal.map(v => v / len), inv = inv4(affine);
-  const mir = new Uint8Array(labels.length);
-  forEachVoxel(labels, dims, v => v > 0, (i, j, k) => {
-    const w = world(affine, i, j, k), s = 2 * ((w[0] - point[0]) * n[0] + (w[1] - point[1]) * n[1] + (w[2] - point[2]) * n[2]);
-    const d = [0, 1, 2].map(r => w[r] - s * n[r] - affine[r][3]);
-    const [a, b, c] = [0, 1, 2].map(r => rint(inv[r][0] * d[0] + inv[r][1] * d[1] + inv[r][2] * d[2]));
-    if (a >= 0 && a < nx && b >= 0 && b < ny && c >= 0 && c < nz) mir[idx(a, b, c, ny, nz)] = 1;
-  });
-  const far = edt(Uint8Array.from(erode6(dilate6(mir, dims), dims), m => 1 - m), dims, zooms);
-  return Int32Array.from(labels, (v, q) => (v === VERTICAL && far[q] > distMm && tongueProb[q] < prob ? 0 : v));
-}
-
-// numpy's rint: halves go to the even neighbour.
-const rint = v => { const r = Math.round(v); return r - v === 0.5 && r % 2 !== 0 ? r - 1 : r; };
-
 export function inv4(A) {   // inverse of an affine (last row 0 0 0 1), as its top three rows
   const [[a, b, d, tx], [e, f, g, ty], [h, i, k, tz]] = A, det = a * (f * k - g * i) - b * (e * k - g * h) + d * (e * i - f * h);
   const R = [[f * k - g * i, d * i - b * k, b * g - d * f], [g * h - e * k, a * k - d * h, d * e - a * g],
@@ -544,72 +78,11 @@ export function inv4(A) {   // inverse of an affine (last row 0 0 0 1), as its t
   return R.map(r => [...r, -(r[0] * tx + r[1] * ty + r[2] * tz)]);
 }
 
-// Rotation for [pitch, yaw, roll] in degrees (R = Rz Ry Rx), rounded to 1e-12.
-export function moveRotation(deg) {
-  const [p, y, r] = deg.map(a => a * Math.PI / 180);
-  const cp = Math.cos(p), sp = Math.sin(p), cy = Math.cos(y), sy = Math.sin(y), cr = Math.cos(r), sr = Math.sin(r);
-  return [[cy * cr, cy * sr * sp - sy * cp, cy * sr * cp + sy * sp], [sy * cr, sy * sr * sp + cy * cp, sy * sr * cp - cy * sp],
-    [-sr, cr * sp, cr * cp]].map(row => row.map(v => Math.round(v * 1e12) / 1e12));
-}
-
-export function tongueCentre(labels, dims, zooms) {
+export function tongueCentre(labels, dims) {
   const [, ny, nz] = dims, s = [0, 0, 0];
   let n = 0;
   for (let q = 0; q < labels.length; q++) if (labels[q] > 0) { s[0] += Math.floor(q / (ny * nz)); s[1] += Math.floor(q / nz) % ny; s[2] += q % nz; n++; }
-  return s.map((v, a) => v / n * zooms[a]);
-}
-
-// Moves the arrays rigidly, nearest neighbour; arrays may be null.
-export function moveVolumes(arrays, dims, zooms, R, t, c) {
-  const [nx, ny, nz] = dims, outs = arrays.map(a => a && new a.constructor(a.length));
-  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) for (let k = 0; k < nz; k++) {
-    const d0 = i * zooms[0] - c[0] - t[0], d1 = j * zooms[1] - c[1] - t[1], d2 = k * zooms[2] - c[2] - t[2];
-    const si = Math.floor((R[0][0] * d0 + R[1][0] * d1 + R[2][0] * d2 + c[0]) / zooms[0] + 0.5);
-    const sj = Math.floor((R[0][1] * d0 + R[1][1] * d1 + R[2][1] * d2 + c[1]) / zooms[1] + 0.5);
-    const sk = Math.floor((R[0][2] * d0 + R[1][2] * d1 + R[2][2] * d2 + c[2]) / zooms[2] + 0.5);
-    if (si < 0 || sj < 0 || sk < 0 || si >= nx || sj >= ny || sk >= nz) continue;
-    const src = (si * ny + sj) * nz + sk, o = (i * ny + j) * nz + k;
-    for (let m = 0; m < arrays.length; m++) if (outs[m]) outs[m][o] = arrays[m][src];
-  }
-  return outs;
-}
-
-export function runPipeline(labels, image, dims, zooms, steps, tongueProb = null, mirror = null, darkImage = null) {
-  const mm = [steps.mvX || 0, steps.mvY || 0, steps.mvZ || 0], deg = [steps.mvPitch || 0, steps.mvYaw || 0, steps.mvRoll || 0];
-  if ([...mm, ...deg].some(v => v) && labels.some(v => v > 0)) {
-    [labels, tongueProb] = moveVolumes([labels, tongueProb], dims, zooms, moveRotation(deg), mm, tongueCentre(labels, dims, zooms));
-  }
-  let out = Int32Array.from(labels);
-  if (steps.slCap) out = slCap(out, dims, zooms);
-  if (steps.thin) out = thinSuplong(out, dims, zooms, steps.keepFrac ?? 0.9);
-  if (steps.inferiorClip) out = suplongInferiorClip(out, dims);
-  const pre = Int32Array.from(out), k = steps.trimSd ?? 2;
-  if (steps.slTrim) out = surfaceTrim(out, image, dims, ...muscleBand(image, labels, dims, SUPLONG, k), steps.slTrim, [SUPLONG]);   // band from the labels as given
-  if (steps.followDorsum) out = followDorsum(pre, out, dims);
-  if (steps.ilTrim) out = surfaceTrim(out, image, dims, ...muscleBand(image, out, dims, INFLONG, k), steps.ilTrim, [INFLONG]);
-  if (steps.order) out = orderInflong(out, dims);
-  if (steps.darkSd) out = darkCut(out, steps.darkOnTemplate && darkImage ? darkImage : image, dims, steps.darkSd);
-  if (steps.probCut && tongueProb) {
-    const some = Int32Array.from(out, (v, k) => (tongueProb[k] > 0 ? v : 0));
-    const unsure = Uint8Array.from(some, (v, k) => (v > 0 && tongueProb[k] < steps.probCut ? 1 : 0));
-    out = fillNearest(some.map((v, k) => (unsure[k] ? 0 : v)), unsure, dims, -1, true);
-    if (steps.slCap) out = slCap(out, dims, zooms);
-  }
-  if (steps.smooth) out = smoothLabels(out, dims, zooms, steps.sigma ?? 2);
-  if (steps.genio) out = genioRules(out, dims, zooms);
-  if (steps.shave) out = shaveSide(out, dims);
-  if (steps.clean) out = largestPiece(cleanLabels(out, dims, zooms), dims);
-  if (steps.mirror && mirror && tongueProb) out = largestPiece(cleanLabels(mirrorCut(out, dims, zooms, mirror.affine, mirror, tongueProb), dims, zooms), dims);
-  if (steps.order) out = orderInflong(out, dims);
-  if (steps.slCap) out = slCap(out, dims, zooms);
-  if (steps.slLayer) out = slLayer(out, dims, zooms);
-  if (steps.muscleSmooth) out = smoothMuscles(out, dims, zooms, steps.muscleSigma ?? 1);
-  if (steps.genioGap) out = genioGap(out, dims, zooms);
-  if (steps.unhook) out = unhook(out, dims, zooms);
-  if (steps.inferiorClip) out = suplongInferiorClip(out, dims);
-  if (steps.slCap) out = slCap(out, dims, zooms);   // last, so the finished labels cover the dorsum
-  if (steps.onePiece) out = onePiece(out, dims, zooms);
-  return out;
+  return s.map(v => v / n);
 }
 
 export function qcMetrics(labels, image) {
@@ -762,7 +235,7 @@ export function outlines(labels, dims, zooms) {
   });
 }
 
-// Processing assumes RAS voxel order; rasOrder finds the voxel axis nearest each world axis, toRas/fromRas copy in and out.
+// Processing assumes RAS voxel order; rasOrder finds the voxel axis nearest each world axis, toRas copies.
 export function rasOrder(dims, zooms, affine) {
   const near = [0, 1, 2].map(a => { const c = [0, 1, 2].map(w => Math.abs(affine[w][a])); return c.indexOf(Math.max(...c)); });
   if (new Set(near).size !== 3) throw new Error('voxel axes are too oblique to tell up from left-right');
@@ -779,14 +252,10 @@ export function rasOrder(dims, zooms, affine) {
     base: src.reduce((s, a, w) => s + (flip[w] ? (dims[a] - 1) * st[a] : 0), 0) };
 }
 
-function rasCopy(arr, o, into) {
+export function toRas(arr, o) {
   if (o.identity) return arr;
   const [nx, ny, nz] = o.dims, [sx, sy, sz] = o.stride, out = new arr.constructor(arr.length);
   let n = 0;
-  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) for (let k = 0, q = o.base + i * sx + j * sy; k < nz; k++, q += sz) {
-    if (into) out[n++] = arr[q]; else out[q] = arr[n++];
-  }
+  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) for (let k = 0, q = o.base + i * sx + j * sy; k < nz; k++, q += sz) out[n++] = arr[q];
   return out;
 }
-export const toRas = (arr, o) => rasCopy(arr, o, true);
-export const fromRas = (arr, o) => rasCopy(arr, o, false);

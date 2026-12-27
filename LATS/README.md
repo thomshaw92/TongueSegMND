@@ -108,7 +108,7 @@ session.
   template, or whose mean warp exceeds 2 mm, is flagged `position_tpNN`: its tongue or jaw position may differ from the
   other sessions.
 - `<run>_flags.json`: provisional checks of the run. `dark_tongue` marks a run where the dark cut at 2 SD, measured on
-  the SST itself, would remove more than 5% of the final tongue (`dark_tongue_pct`); the QA app offers that cut.
+  the SST itself, would remove more than 5% of the final tongue (`dark_tongue_pct`).
 - `<run>_template.nii.gz` and `<run>_template_labels.nii.gz`: the template and its final labels.
 - `sub-X_ses-Y_labels.nii.gz`: the labels in each session's native space.
 - `qc/sub-X_ses-Y.png`: a QC montage per session.

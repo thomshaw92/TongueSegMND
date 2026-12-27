@@ -1,5 +1,5 @@
 import { readNifti, writeNiftiLabels, gunzipIfNeeded, sameAffine } from './nifti.js';
-import { runPipeline, darkShare, largestPiece, moveRotation, moveVolumes, tongueCentre, qcMetrics, midlinePlane, adjustPlane, lateralCounts, planeMask, shapeChecks, SHAPE_FLAGS, outlines, rasOrder, toRas, fromRas } from './postproc.js';
+import { largestPiece, tongueCentre, qcMetrics, midlinePlane, adjustPlane, lateralCounts, planeMask, shapeChecks, SHAPE_FLAGS, outlines, rasOrder, toRas } from './postproc.js';
 import * as Q from './qa.js';
 import { brushVoxels, applyTool, artefactFill } from './edit.js';
 
@@ -9,16 +9,7 @@ const LABEL_LUT = {
   I: [0, 1, 2, 3, 4], labels: ['bg', 'vertical', 'sup-long', 'inf-long', 'genioglossus'],
 };
 const MIDLINE_LUT = { R: [0, 255], G: [0, 255], B: [0, 255], A: [0, 255], I: [0, 1], labels: ['bg', 'midline'] };
-const GENTLE = { thin: true, keepFrac: 0.9, inferiorClip: true, slCap: true, slTrim: 2, ilTrim: 3, trimSd: 2, darkSd: 3, darkOnTemplate: false, probCut: 0.99,
-  followDorsum: true, order: true, smooth: true, sigma: 2, genio: true, shave: true, clean: true, mirror: false,
-  slLayer: true, muscleSmooth: true, muscleSigma: 1, genioGap: true, unhook: true, onePiece: true,
-  mvX: 0, mvY: 0, mvZ: 0, mvPitch: 0, mvYaw: 0, mvRoll: 0 };
-const DARK_PROMPT_PCT = 5;
-const TOGGLES = Object.keys(GENTLE).filter(k => typeof GENTLE[k] === 'boolean');
-const SLIDERS = Object.keys(GENTLE).filter(k => typeof GENTLE[k] === 'number'), MOVE = SLIDERS.filter(k => k.startsWith('mv'));
 const ML_SLIDERS = ['mlShift', 'mlYaw', 'mlRoll'];
-const optionsChanged = (s) => Object.keys(GENTLE).filter(k => s[k] !== state.ran[k])
-  .map(k => `${k}=${typeof s[k] === 'boolean' ? (s[k] ? 'on' : 'off') : s[k]}`).join('; ');
 
 const scaleInfo = (scale) => Object.entries(Q.SCALES[scale])
   .map(([g, [t, d, disp]]) => `<p><b>${g}. ${t}</b> ${d} <i>(${disp})</i></p>`).join('');
@@ -28,77 +19,14 @@ band across the top quarter of the tongue from the front of the palate; the air 
 labelled. Inferior longitudinal lies alongside the salivary glands and mylohyoid; the mylohyoid (the floor of the mouth) is
 not a tongue muscle.</p>`;
 const INFO = {
-  thin: `<p><b>Thin superior longitudinal</b> (on by default, keep 0.9; runs after the cap) keeps the share of superior longitudinal set by keep, nearest
-the tongue surface, and gives the deeper superior longitudinal voxels to the nearest other muscle.</p>`,
-  clip: '<p><b>Clip</b> (runs after thin) stops superior longitudinal wrapping under the tongue: none may sit below the lowest vertical voxel. Such voxels join the other muscles around them, and those touching no other muscle are removed.</p>',
-  cap: `<p><b>Cap</b> (runs first) makes superior longitudinal cover the whole dorsum: wherever vertical reaches the top of the tongue,
-out to its edges, its top voxels become superior longitudinal at the cap's median thickness. With the confidence cut on, the cap runs
-again after it, as the cut can peel superior longitudinal off the top. It runs again before the even layer and once more at the end.</p>`,
-  trims: `<p><b>Trims</b> remove superior and inferior longitudinal voxels on the tongue's outer surface whose intensity is
-outside that muscle's own band (its median plus or minus the band's robust SDs, from its interior; for superior longitudinal, as
-the labels gave it, before the cap and thin), up to the set number of layers; 0 turns a trim
-off. The image is bias-corrected within the tongue first.</p>`,
-  dark: `<p><b>Dark cut</b> removes tongue darker than the tongue's median minus the set robust SDs, where the dark region is
-thick (it survives an opening two voxels deep) and joins the outside; 0 turns it off. Dark pieces centred in the lowest 35% of
-the tongue's height stay: the base of genioglossus is darker than the rest. It measures the bias-corrected image,
-unless <b>measured on the template itself</b> is ticked: then a dark front that the bias correction evens out is still
-found. When the dark cut at 2 SD, measured on the template, would remove more than ${DARK_PROMPT_PCT}% of the corrected
-tongue, this step offers it at the top.</p>`,
-  prob: `<p><b>Confidence cut</b>: tongue whose probability (the segmenter's, or the atlas step's when LATS ran it) is below the set value goes to what surrounds it,
-background included, so unsure tongue at the edge is removed (needs the probability map LATS saves); 0 turns it off.
-Smoothing comes after the dark and confidence cuts.</p>`,
-  follow: `<p><b>Follow the dorsum</b>: each top-to-bottom column takes the labels from before the trim, stretched to the
-corrected outline, so the other muscles move down with the new top.</p>`,
-  order: `<p><b>Inferior longitudinal kept low</b>: inferior longitudinal above the lowest superior longitudinal voxel of its
-column, or in the top quarter of its coronal slice's tongue, joins the muscles around it. Runs again after the stray
-pieces, before the cap and the even layer.</p>`,
-  smooth: `<p><b>Smooth</b> blurs the outline by sigma (mm) and removes tongue where the outline weight is under half. It
-never adds tongue and never moves a voxel from one muscle to another.</p>`,
-  layer: `<p><b>Even layer</b> (on by default; after the clean and the cap) makes superior longitudinal an even layer under the
-dorsum it covers: inside vertical and superior longitudinal, voxels whose nearest point on the tongue surface is superior
-longitudinal facing up (less than 60 degrees from flat) become superior longitudinal down to the depth that keeps its volume,
-and vertical below. Its underside then follows the dorsum, without vertical teeth or steps. The steep back and sides are left
-alone.</p>`,
-  muscleSmooth: `<p><b>Smooth the boundaries between muscles</b> (on by default, sigma 1 mm; after the even layer) gives each tongue
-voxel the muscle with the largest Gaussian-weighted share of its neighbourhood, keeping its own on a tie. It never changes the
-outline. The clip and the cap then run once more, so no superior longitudinal sits under vertical and the dorsum stays covered.</p>`,
-  genioGap: `<p><b>Genioglossus only under vertical</b> (on by default; after the muscle smoothing): genioglossus within 4 mm of
-superior longitudinal becomes vertical, so vertical always lies between them.</p>`,
-  unhook: `<p><b>Vertical not hooked under genioglossus</b> (on by default; after genioglossus only under vertical): vertical
-below the genioglossus of its column (columns with none are left alone), farther from superior longitudinal than 1.25
-times the median depth of the vertical-genioglossus border, and nearer genioglossus than the rest of vertical becomes
-genioglossus, so vertical follows the genioglossus down to the base instead of tucking forward under it.</p>`,
-  onePiece: `<p><b>Each muscle in one piece</b> (on by default; the very last step): vertical, superior longitudinal and
-genioglossus keep their largest piece, and inferior longitudinal, which has two sides, loses pieces under 50 mm³. What
-goes joins the muscles around it, so the outline stays.</p>`,
-  genio: `<p><b>Genioglossus rules</b>: genioglossus may not form the side of the tongue or lie above vertical in its coronal
-slice, nor reach more than 4 mm in front of vertical or 11 mm in front of superior longitudinal, or in front of both, in
-its sagittal slice. Such voxels are removed; any enclosed by tongue join the other muscles around them.</p>`,
-  shave: `<p><b>Shave side</b> removes the outermost side voxel of vertical and superior longitudinal, which LATS draws about
-a voxel wider than raters; inferior longitudinal and genioglossus are left alone.</p>`,
-  clean: `<p><b>Clean</b> gives pieces of vertical, superior longitudinal and genioglossus under a quarter of that muscle's
-largest piece, and inferior longitudinal pieces under 50 mm³ (so both its sides stay), to whatever surrounds them, and
-keeps one connected tongue.</p>`,
-  mirror: `<p><b>Mirror cut</b> (off unless you turn it on) removes vertical more than 2 mm from the tongue mirrored across
-LATS's midline where the segmenter's tongue probability is below 0.9999, then cleans again. Use it for one-sided errors such as
-vertical hanging below the tongue on one side, not for real asymmetry: on a wasted tongue it trims the healthy side. LATS
-flags a scan "asymmetric" when more than 3% of its tongue has no mirror partner within 3 mm; such scans are worth checking
-either way. It needs LATS's midline.json and probabilities.</p>`,
-  move: `<p><b>Move</b> shifts and turns the whole segmentation before the fixes run, for when the segmenter is off by a
-little. The sliders move it right or left, forward or back, and up or down, 1 mm at a time, along the axes the views show.
-The dials turn it about the centre of the tongue, up to 10 degrees: pitch shows in the sagittal view, yaw in the axial view
-and roll in the coronal view, and the line in each dial leans the way the labels turn in that view. The segmenter's
-confidence map moves with the labels; the scan does not. While you drag, the view shows the corrected labels moved; the
-fixes run again when you let go. Turning resamples the labels, which roughens their edges a little; the smoothing step
-trims the roughness at the outline.</p>`,
   midline: `<p><b>LATS mirror plane</b>: LATS registers the template to its left-right mirror image and splits at the plane
 halfway. It is used when LATS wrote midline.json.</p><p><b>Genioglossus centroid</b>: a left-right plane through the centre of
 genioglossus. <b>Tilted</b>: the plane through the centre of genioglossus at right angles to the tongue's shortest
-axis.</p><p><b>Shift</b> moves the plane left or right.
-Turn the <b>dials</b> by dragging round them: the line in each dial leans the way the white midline leans in that view, yaw
-in the axial view and roll in the coronal view, up to 20 degrees either way.</p><p>Asymmetry is very sensitive to the
-midline: a 2 mm shift can move it by more than 20 points. LATS uses the midline saved here when it re-applies the
-template, so every session gets it.</p>`,
+axis.</p><p><b>Shift</b> moves the plane left or right. Turn the <b>dials</b> by dragging round them: the line in each dial
+leans the way the white midline leans in that view, yaw in the axial view and roll in the coronal view, up to 20 degrees either
+way.</p><p>These controls open by themselves when LATS flagged genioglossus off the midline or an asymmetric tongue. Asymmetry
+is very sensitive to the midline: a 2 mm shift can move it by more than 20 points. LATS uses the midline saved here when it
+re-applies the template, so every session gets it.</p>`,
   qc: `<p><b>sup-long / tongue</b>: superior longitudinal's share of the tongue, against the expected range in the norm
 column. <b>Not-tissue</b>: the share of superior longitudinal, or of the whole tongue, whose intensity lies outside the tissue
 band (the median of vertical, inferior longitudinal and genioglossus, plus or minus 1.5 robust SD); a high tongue value
@@ -109,8 +37,8 @@ of genioglossus from the midline (LATS mirror plane only). Flagged values show i
   outline: `<p>The tongue in grey, with each separate piece of inferior longitudinal outlined and numbered, largest first. There
 should be two, one low on each side, rising to the front. If something is wrong, write it in the notes with these numbers,
 then press <b>Needs a fix</b> on the Decide step.</p>`,
-  view: `<p><b>Segmentation (H)</b> shows or hides the labels. <b>After fixes (B)</b> shows the labels after the fix steps as
-set; untick it to see the template labels before the fixes. <b>Opacity</b> sets how strongly the labels cover the scan.
+  view: `<p><b>Segmentation (H)</b> shows or hides the labels. <b>After fixes (B)</b> shows the labels as LATS fixed them;
+untick it to see the template labels before the fixes. <b>Opacity</b> sets how strongly the labels cover the scan.
 <b>Midline</b> shows the white midline (templates).</p><p>The arrows on each view, or + and - with the mouse over a view,
 move one slice: up or down in the axial view, forward or back in the coronal view, right or left in the sagittal view. The
 mouse wheel moves one slice per notch.</p>`,
@@ -125,40 +53,32 @@ changes one layer, however often the brush passes over a spot; for another layer
 stops editing; the mouse wheel moves through slices. <b>Artefact fill</b> (F) is for a bite that a filling or other artefact took out of
 the tongue: click inside the bite and the tongue fills out there by its shape, within the fill radius of the click (the circle);
 voxels lying between tongue voxels become tongue, each taking the nearest muscle, so it does not grow into air. Each click
-is recorded and ticks the dental artefact box. Z, Cmd+Z or Ctrl+Z undoes a stroke or a fill. Each stroke is saved (on a finished template, only when
-you include it again), and the corrections are then frozen.</p>`,
+is recorded and ticks the dental artefact box. Z, Cmd+Z or Ctrl+Z undoes a stroke or a fill. Each stroke is saved (on a
+finished template, only when you include it again).</p><p><b>Keep largest piece</b> removes tongue that is not joined to the
+main piece, such as islands left by editing; Z undoes it. <b>Touch up in ITK-SNAP</b> saves the labels first; on a finished
+template, this reopens it until you include it again. Paste the command into a terminal, fix the labels in ITK-SNAP, save over
+the same file, then press Include (it reloads your edits).</p>`,
 };
 const STEPS = [
   { key: 'scans', short: 'Scans', title: 'Rate the scans', template: true,
     what: "Rate the template and each session's scan from 1 to 5; no labels are shown. Click a name to view that scan.",
     info: '<p>Anchors from Shaw et al. 2025 (Computers in Biology and Medicine), used verbatim:</p>' + scaleInfo('mri') },
-  { key: 'surface', short: 'Surface', title: 'Correct the surface', template: true,
-    what: "These are the labels as LATS fixed them. Changing a setting redoes the fixes from LATS's unfixed labels. If the whole segmentation sits off, move it first. If a trim takes too much or too little, change its layers; B compares.",
-    info: ['move', 'cap', 'thin', 'clip', 'trims', 'dark', 'prob'].map(k => INFO[k]).join('') },
-  { key: 'smooth', short: 'Smooth', title: 'Follow the dorsum and smooth', template: true,
-    what: 'Check that the layers follow the corrected top of the tongue and that the edges are smooth.',
-    info: ['follow', 'order', 'smooth', 'genio', 'shave', 'clean', 'mirror', 'layer', 'muscleSmooth', 'genioGap', 'unhook', 'onePiece'].map(k => INFO[k]).join('') },
-  { key: 'midline', short: 'Midline', title: 'Check the midline', template: true,
-    what: 'The white line should run down the middle of the tongue in the coronal and axial views. Shift it, or turn the dials, if it is off.',
-    info: INFO.midline },
   { key: 'decide', short: 'Decide', title: 'Rate the labels and decide', titleSession: 'Rate the fit and decide',
-    what: 'Rate the corrected labels from 1 to 5, then press Include (S) to finish this template. Edit here (E) fixes the labels by hand; Touch up opens them in ITK-SNAP instead. Exclude records why.',
+    what: 'Rate the labels, as LATS fixed them, from 1 to 5, then press Include (S) to finish this template. Edit here (E) fixes them by hand. Exclude records why.',
     whatSession: "Rate how well the labels fit this scan from 1 to 5, then press Include (S) to finish this session, or Exclude if the labels do not fit: a misfit means this session's measured change is wrong. Labels are not edited here.",
-    info: scaleInfo('seg') + LANDMARKS + `<p><b>Include</b> writes the labels and a record (ratings, settings, midline, notes, your
-initials and the time) to derivatives/lats-qa, then loads the next item.</p><p><b>Edit here</b> opens the brushes (see their
-i).</p><p><b>Keep largest piece</b> removes tongue that is not joined to the main piece, such as islands left by editing. It
-counts as a hand edit, and Z undoes it.</p><p><b>Touch up</b> saves the labels first; on a finished template, this reopens it until you include it again. Paste the command into a terminal, fix the labels in ITK-SNAP, save over the
-same file, then press Include (it reloads your edits).</p><p><b>Needs a fix</b> saves the labels
-with your note of what is wrong, for someone to fix later, and goes to the next item. LATS leaves such templates alone until they
-are included.</p><p><b>Exclude</b> records the reason; no labels are written. Aim
-for under 5 minutes per item.</p>`,
+    info: scaleInfo('seg') + LANDMARKS + `<p><b>Include</b> writes the labels and a record (ratings, midline, notes, your
+initials and the time) to derivatives/lats-qa, then loads the next item. If you changed neither the labels nor the midline, the
+sessions open straight away; otherwise they open once LATS has re-applied the template.</p><p><b>Edit here</b> opens the brushes
+and ITK-SNAP (see their i).</p><p><b>Needs a fix</b> saves the labels with your note of what is wrong, for someone to fix later,
+and goes to the next item. LATS leaves such templates alone until they are included.</p><p><b>Exclude</b> records the reason; no
+labels are written. Aim for under 5 minutes per item.</p>`,
     infoSession: scaleInfo('seg') + LANDMARKS + `<p><b>Include</b> writes this session's labels and a record (rating, notes, your
 initials and the time) to derivatives/lats-qa, then loads the next session. <b>Exclude</b> records the reason. The scan's
 quality was rated in the template stream.</p>` },
 ];
 
 const state = { root: null, items: [], allItems: [], records: {}, pass: 'template', idx: -1, step: 0, image: null, label: null, raw: null,
-  corrected: null, ras: null, rawR: null, imageR: null, probR: null, correctedR: null, frozen: false, lats: null, plane: null, settings: { ...GENTLE }, ran: { ...GENTLE }, auto: null, nv: null, overlayUrl: null,
+  corrected: null, ras: null, rawR: null, correctedR: null, frozen: false, lats: null, plane: null, auto: null, nv: null, overlayUrl: null,
   midlineUrl: null, bg: null, bgUrl: null, scan: 0, labelsHidden: false, allDone: false,
   writes: Promise.resolve(), seen: {}, busy: false, stepping: false, latsFlags: [], edit: { tool: 'nav', stroke: null, undo: [], muscles: [1] } };
 
@@ -262,16 +182,8 @@ async function openRoot(handle) {
     if (it.pass === 'template' && (r.template_sha256 || r.labels_in_sha256)) await Q.hashTemplate(it, sha256);
   }
   state.seen = Object.fromEntries(Object.entries(state.records).map(([k, r]) => [k, r.updated]));
-  // Items whose inputs LATS has rewritten since go back to the list; a session's scan rating stays.
-  const stale = state.items.filter(i => Q.stale(i, state.records[keyOf(i)]));
-  for (const i of stale) {
-    const r = state.records[keyOf(i)], q = i.pass === 'session' ? r.mri_quality : null;
-    state.records[keyOf(i)] = Q.touch({ ...Q.newRecord(i), mri_quality: q, status: q || r.notes ? 'in progress' : 'to do',
-      notes: r.notes, tongue_only: r.tongue_only, dental_artefact: r.dental_artefact, history: r.history },
-      rater() || null, i.pass === 'session' ? 'reopened: LATS re-applied the template since' : 'reopened: LATS rewrote the template since');
-    await saveRecord(i).catch(() => {});
-  }
-  if (stale.length) await writeTsv();
+  for (const t of state.items.filter(i => i.pass === 'template')) if (!Q.stale(t, rec(t))) await openSessions(t);
+  await reopenStale(state.items);
   if (!(await readJson([...Q.QA_DIR, 'dataset_description.json']))) {
     await writeFile([...Q.QA_DIR, 'dataset_description.json'], JSON.stringify({ Name: 'Tongue QA of LATS outputs',
       BIDSVersion: '1.9.0', DatasetType: 'derivative', GeneratedBy: [{ Name: 'postproc-qa' }] }, null, 2) + '\n');
@@ -281,13 +193,30 @@ async function openRoot(handle) {
   await setPass(templatesLeft || !sessions ? 'template' : 'session');
 }
 
+// Items whose inputs LATS has rewritten since go back to the list; a session's scan rating stays.
+async function reopenStale(items) {
+  const stale = items.filter(i => Q.stale(i, rec(i)));
+  for (const i of stale) {
+    const r = rec(i), q = i.pass === 'session' ? r.mri_quality : null;
+    state.records[keyOf(i)] = Q.touch({ ...Q.newRecord(i), mri_quality: q, status: q || r.notes ? 'in progress' : 'to do',
+      notes: r.notes, tongue_only: r.tongue_only, dental_artefact: r.dental_artefact, history: r.history },
+      rater() || null, i.pass === 'session' ? 'reopened: LATS re-applied the template since' : 'reopened: LATS rewrote the template since');
+    await saveRecord(i).catch(() => {});
+  }
+  if (stale.length) await writeTsv();
+}
+
 function gateSessions() {
   const open = state.items.some(i => i.pass === 'session' && i.applied);
   $('passSession').disabled = !open;
-  $('passSession').title = open ? '' : "Sessions open once LATS has re-applied at least one QA'd template.";
+  $('passSession').title = open ? '' : 'Sessions open once a template is included or, if you changed it, once LATS has re-applied it.';
   return open;
 }
 const closeSessions = (it) => { it.sessions.forEach(s => { s.applied = false; }); gateSessions(); };
+async function openSessions(it) {
+  if (Q.asLats(it, rec(it))) for (const s of it.sessions) Object.assign(s, { applied: true, appliedSha: 'unchanged', labelsInSha: await sha256(s.labelsIn) });
+  gateSessions();
+}
 
 async function setPass(pass) {
   state.pass = pass;
@@ -302,7 +231,7 @@ async function setPass(pass) {
 function renderItemBar() {
   const items = passItems(), done = items.filter(i => rec(i).status === 'done').length, w = waitingRuns();
   $('progress').textContent = `${done} of ${items.length} ${state.pass === 'template' ? 'templates' : 'sessions'} done`
-    + (state.pass === 'session' && w ? `; sessions of ${w} more runs appear once LATS re-applies their templates` : '');
+    + (state.pass === 'session' && w ? `; sessions of ${w} more runs open once their templates are included and, if changed, re-applied` : '');
   $('itemList').innerHTML = items.map((it, i) => {
     const s = rec(it).status;
     return `<option value="${i}"${i === state.idx ? ' selected' : ''}>${s === 'done' ? (rec(it).decision === 'fix' ? '[to fix] ' : '[done] ') : s === 'in progress' ? '[open] ' : ''}${it.id}</option>`;
@@ -316,10 +245,9 @@ function showAllDone() {
   const n = passItems().length, w = waitingRuns(), f = passItems().filter(i => rec(i).decision === 'fix').length;
   state.allDone = true; $('stepCard').hidden = true; $('doneCard').hidden = false; $('editPanel').hidden = true; setTool('nav');
   $('doneText').innerHTML = state.pass === 'template'
-    ? `All ${n} templates are done${f ? `, ${f} of them waiting for a fix` : ''}. Next, LATS re-applies them: <code>lats_submit.sh --qa</code> on a cluster, or
-<code>--qa-labels</code> for one run. LATS re-applies only templates marked include. Then open <b>2. Sessions</b>: every
-session must be checked.`
-    : `All ${n} sessions are done.${w ? ` Sessions of ${w} more runs appear once LATS re-applies their templates.` : ''} The
+    ? `All ${n} templates are done${f ? `, ${f} of them waiting for a fix` : ''}. ${w ? `You changed ${w}, so LATS re-applies those next: <code>lats_submit.sh --qa</code> on
+a cluster, or <code>--qa-labels</code> for one run. Their sessions open after that. ` : ''}Then check every session in <b>2. Sessions</b>.`
+    : `All ${n} sessions are done.${w ? ` Sessions of ${w} more runs open once their templates are included and, if changed, re-applied.` : ''} The
 ratings and decisions are in derivatives/lats-qa/qa.tsv.`;
   $('doneBack').textContent = `Back to ${cur().id}`;
   $('goSessions').hidden = state.pass !== 'template' || $('passSession').disabled;
@@ -340,17 +268,6 @@ async function nextItem() {
   status(`End of the list: ${left} of ${passItems().length} still to do; ${cur().id} is the first of them.`);
 }
 
-function writeControls(s) {
-  TOGGLES.forEach(id => { $(id).checked = !!s[id]; });
-  SLIDERS.forEach(id => { $(id).value = s[id]; $(id + 'V').textContent = s[id]; });
-  drawDials();
-}
-function readControls() {
-  const s = {};
-  TOGGLES.forEach(id => { s[id] = $(id).checked; });
-  SLIDERS.forEach(id => { s[id] = +$(id).value; });
-  return s;
-}
 function drawDials() {
   document.querySelectorAll('.dial').forEach(d => {
     const v = +$(d.dataset.for).value;
@@ -365,6 +282,13 @@ function setMidlineControls(m) {
   drawDials();
 }
 const defaultMidline = () => ({ mode: state.lats ? 'lats' : 'gg', shift_mm: 0, yaw_deg: 0, roll_deg: 0 });
+const latsMidline = (m) => !!m && m.mode === 'lats' && !m.shift_mm && !m.yaw_deg && !m.roll_deg;
+// While the midline controls are open, the views show the midline instead of the crosshair.
+function showFold() {
+  const open = $('midlineFold').open && stepKey() === 'decide';
+  $('showMidline').checked = open;
+  if (state.nv) state.nv.setCrosshairWidth(open ? 0 : 1);
+}
 
 function loadItem(i) {
   return busy(async () => {
@@ -392,27 +316,21 @@ function loadItem(i) {
     try { state.ras = rasOrder(label.dims, label.zooms, label.affine); } catch (e) {
       loadFailed(it, `${it.id}: ${e.message}.`); return;
     }
-    state.raw = Int32Array.from(label.dataC, v => Math.round(v));
-    const fixImg = it.fixImage && await loadNifti(it.fixImage).catch(() => null);
+    state.auto = Int32Array.from(label.dataC, v => Math.round(v));   // the labels as LATS left them
+    const unfixed = it.unfixed && await loadNifti(it.unfixed).catch(() => null);
+    state.raw = unfixed && unfixed.dims.every((d, k) => d === label.dims[k]) ? Int32Array.from(unfixed.dataC, v => Math.round(v)) : state.auto;
     state.rawR = toRas(state.raw, state.ras);
-    state.imageR = toRas((fixImg && fixImg.dims.every((d, k) => d === label.dims[k]) ? fixImg : image).dataC, state.ras);
-    state.templateR = toRas(image.dataC, state.ras); state.darkNo = false;
-    const prob = it.prob && await loadNifti(it.prob).catch(() => null);
-    state.probR = prob && prob.dims.every((d, k) => d === label.dims[k]) ? toRas(prob.dataC, state.ras) : null;
     state.lats = null;
     state.latsFlags = ((it.flags && await readJson(it.flags)) || {}).flags || [];
     $('excludeReason').value = r.exclude_reason || (it.pass === 'template' && Q.likelyExclude(state.latsFlags)) || $('excludeReason').options[0].value;
-    const j = it.midline && await readJson(it.midline);
+    let j = null;   // LATS's own plane; after a re-apply, sst/ can hold a rater's
+    for (const p of it.midline) if (!j || j.mode === 'qa') j = await readJson(p);
     if (j && j.mode !== 'qa' && [j.point_mm, j.normal].every(a => Array.isArray(a) && a.length === 3)) state.lats = { point: j.point_mm, normal: j.normal };
     $('midlineMode').querySelector('option[value=lats]').disabled = !state.lats;
-    const auto = it.auto && await loadNifti(it.auto).catch(() => null);
-    state.auto = auto && auto.dims.every((d, k) => d === label.dims[k]) ? Int32Array.from(auto.dataC, v => Math.round(v)) : null;
-    state.ran = { ...GENTLE, ...Q.runSettings(it.madeWith && ((await readJson(it.madeWith)) || {}).settings) };
-    state.settings = { ...state.ran, ...r.steps };
-    if (!state.probR) state.ran.probCut = state.settings.probCut = 0;
-    writeControls(state.settings);
-    setMidlineControls(r.midline && (r.midline.mode !== 'lats' || state.lats) ? r.midline : defaultMidline());
-    state.frozen = false; state.preview = null;
+    const m = r.midline && (r.midline.mode !== 'lats' || state.lats) ? r.midline : defaultMidline();
+    setMidlineControls(m);
+    $('midlineFold').open = it.pass === 'template' && (!latsMidline(m) || state.latsFlags.some(f => ['gg_offset', 'asymmetric'].includes(f)));
+    state.frozen = false;
     const byHand = r.labels ? r.touched_up && [...it.qaFolder, r.labels] : it.edited;
     if (byHand) {
       try { state.corrected = Int32Array.from((await loadNifti(byHand)).dataC, v => Math.round(v)); state.frozen = true; } catch (e) {
@@ -436,8 +354,7 @@ function loadItem(i) {
     renderItemBar();
     renderStep();
     await recompute();
-    const dark = $('darkPrompt').hidden ? '' : ` ${$('darkShareV').textContent}% of the tongue is in thick dark areas at its edge; step 2 offers the dark cut measured on the template.`;
-    status(`${it.id}: ${r.status === 'done' ? `done (${r.decision}); open for review, and saving again replaces it` : 'ready'}.${moved}${dark}`);
+    status(`${it.id}: ${r.status === 'done' ? `done (${r.decision}); open for review, and saving again replaces it` : 'ready'}.${moved}`);
   });
 }
 
@@ -456,7 +373,7 @@ async function showImage(item) {
   await state.nv.loadVolumes([{ url: state.bgUrl, name: f.name.endsWith('.gz') ? 'image.nii.gz' : 'image.nii' }]);
   state.bg = item;
   const lab = item === cur() ? { dataC: state.raw, dims: state.label.dims, affine: state.label.affine } : await loadNifti(item.labelsIn).catch(() => null);
-  const c = lab && tongueCentre(lab.dataC, lab.dims, [1, 1, 1]);
+  const c = lab && tongueCentre(lab.dataC, lab.dims);
   if (c && !isNaN(c[0])) state.nv.scene.crosshairPos = state.nv.mm2frac([0, 1, 2].map(r => c.reduce((s, v, k) => s + lab.affine[r][k] * v, lab.affine[r][3])));
 }
 
@@ -469,22 +386,16 @@ function currentPlane() {
 const midlineRecord = () => (state.pass === 'template' && state.plane ? {
   mode: $('midlineMode').value, shift_mm: +$('mlShift').value, yaw_deg: +$('mlYaw').value, roll_deg: +$('mlRoll').value,
   point_mm: state.plane.point, normal: state.plane.normal } : null);
-const shown = () => state.preview || ($('showCorrected').checked ? state.corrected : state.raw);
+const shown = () => ($('showCorrected').checked ? state.corrected : state.raw);
 const shownR = () => ($('showCorrected').checked ? state.correctedR : state.rawR);
 const labelOpacity = () => (state.labelsHidden ? 0 : +$('opacity').value);
 
 async function recompute() {
   if (!state.label) return;
   state.drawn = null;
-  if (state.pass === 'session') { state.corrected = state.raw; state.correctedR = state.rawR; }
-  else if (!state.frozen) {
-    state.correctedR = state.auto && !optionsChanged(state.settings) ? toRas(state.auto, state.ras)   // as LATS fixed them
-      : runPipeline(state.rawR, state.imageR, state.ras.dims, state.ras.zooms, state.settings, state.probR,
-        state.lats && { affine: state.ras.affine, ...state.lats }, state.templateR);
-    state.corrected = fromRas(state.correctedR, state.ras);
-  } else state.correctedR = toRas(state.corrected, state.ras);
+  if (!state.frozen) state.corrected = state.auto.slice();
+  state.correctedR = toRas(state.corrected, state.ras);
   state.plane = state.pass === 'template' ? currentPlane() : null;
-  darkPrompt();
   updateQc();
   await refreshOverlay();
 }
@@ -628,15 +539,12 @@ function renderStep() {
   $('stepInfo').innerHTML = (!tmpl && s.infoSession) || s.info;
   document.querySelectorAll('.stepbody').forEach(b => b.classList.toggle('on', b.dataset.step === s.key));
   $('showCorrected').checked = true; $('afterFixes').hidden = !tmpl;
-  $('showMidline').checked = s.key !== 'decide'; $('midlineToggle').hidden = !tmpl;
-  [...TOGGLES, ...SLIDERS].forEach(id => { $(id).disabled = state.frozen || (id === 'mirror' && !(state.lats && state.probR)) || (id === 'probCut' && !state.probR); });
-  if (state.frozen && ['surface', 'smooth'].includes(s.key)) $('stepWhat').textContent = `These labels were edited by hand, so corrections are frozen. Undo the hand edits (step ${list.length}) to change them.`;
-  $('mvReset').disabled = state.frozen; $('frozenRow').hidden = !state.frozen; $('editHere').hidden = !tmpl; $('keepLargest').hidden = !tmpl; $('touchUp').hidden = !tmpl; $('fixRow').hidden = !tmpl;
+  $('midlineToggle').hidden = $('midlineFold').hidden = $('editHere').hidden = $('fixRow').hidden = !tmpl; showFold();
+  $('frozenRow').hidden = !state.frozen;
   if (s.key === 'scans') renderScans();
   renderGrades();
   $('backStep').disabled = state.step === 0;
   $('nextStep').disabled = state.step === list.length - 1;
-  if (state.nv) state.nv.setCrosshairWidth(s.key === 'midline' ? 0 : 1);
 }
 
 function renderGrades() {
@@ -662,8 +570,8 @@ const itemFields = () => {
     template_sha256: tmpl ? cur().templateSha : null, notes: $('notes').value, dental_artefact: $('dental').checked,
     tongue_only: $('tongueOnly').checked };
   if (!state.label) return ids;
-  const a = asymmetry();
-  return { steps: tmpl ? state.settings : null, options_changed: tmpl ? optionsChanged(state.settings) : null, midline: midlineRecord(),
+  const a = asymmetry(), midline = midlineRecord();
+  return { unchanged: tmpl ? latsMidline(midline) && state.corrected.every((v, i) => v === state.auto[i]) : null, midline,
     asymmetry_pct: a ? +a.pct.toFixed(2) : null, ...shapeRecord(), ...ids };
 };
 
@@ -737,7 +645,7 @@ async function finish(patch, action) {
       ...fields }, rater(), action);
     await saveRecord(it);
   });
-  if (it.pass === 'template') closeSessions(it);
+  if (it.pass === 'template') { closeSessions(it); await openSessions(it); await reopenStale(it.sessions); }
   localStorage.removeItem(stepStore(it));
   await writeTsv();
   status(`${it.id} saved (${patch.decision}).`);
@@ -856,7 +764,7 @@ async function confirmExclude() {
   } catch { /* shown by writeFile or unchangedOnDisk */ }
 }
 
-// Hand editing (templates): strokes change state.corrected, save on release and freeze the corrections.
+// Hand editing (templates): strokes change state.corrected and save on release; state.frozen marks hand-edited labels.
 const editing = () => state.label && state.edit.tool !== 'nav' && stepKey() === 'decide' && !$('editPanel').hidden && $('showCorrected').checked;
 const drawMuscles = () => document.querySelectorAll('#muscles [data-k]').forEach(b => b.classList.toggle('on', state.edit.muscles.includes(+b.dataset.k)));
 function pickMuscle(k) {
@@ -1073,46 +981,6 @@ $('backStep').addEventListener('click', () => goStep(state.step - 1));
 $('nextStep').addEventListener('click', () => goStep(state.step + 1));
 $('infoBtn').addEventListener('click', () => { $('stepInfo').hidden = !$('stepInfo').hidden; });
 document.querySelector('.grades').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) rate(+b.dataset.g); });
-const settingsChanged = () => busy(async () => { state.settings = readControls(); state.preview = null; await recompute(); await edit({}, 'settings'); });
-
-function darkPrompt() {
-  const s = state.settings, on = state.pass === 'template' && !state.frozen && !state.darkNo && !s.darkOnTemplate && state.templateR;
-  const share = on ? darkShare(state.correctedR, state.templateR, state.ras.dims, 2) : 0;
-  $('darkShareV').textContent = share;
-  $('darkPrompt').hidden = !(share > DARK_PROMPT_PCT);
-}
-[['darkYes3', 3], ['darkYes2', 2]].forEach(([id, sd]) => $(id).addEventListener('click', () => {
-  if (!state.label || state.frozen) return;
-  $('darkOnTemplate').checked = true; $('darkSd').value = sd; $('darkSdV').textContent = sd;
-  settingsChanged();
-}));
-$('darkNo').addEventListener('click', () => { state.darkNo = true; $('darkPrompt').hidden = true; });
-
-// movePreview shows the fixed labels moved while a move control is dragged; letting go reruns the fixes.
-let mvFrame = 0;
-function movePreview() {
-  drawDials();
-  if (!state.label || state.frozen || state.pass !== 'template' || mvFrame) return;
-  mvFrame = requestAnimationFrame(() => {
-    mvFrame = 0;
-    if (!state.label) return;
-    const deg = s => [s.mvPitch, s.mvYaw, s.mvRoll], mm = s => [s.mvX, s.mvY, s.mvZ], a = state.settings, b = readControls();
-    if (MOVE.every(k => a[k] === b[k])) { state.preview = null; refreshOverlay(); return; }
-    const R0 = moveRotation(deg(a)), R1 = moveRotation(deg(b)), t0 = mm(a);
-    const Rd = R1.map(r => [0, 1, 2].map(j => r[0] * R0[j][0] + r[1] * R0[j][1] + r[2] * R0[j][2]));
-    const td = mm(b).map((v, i) => v - (Rd[i][0] * t0[0] + Rd[i][1] * t0[1] + Rd[i][2] * t0[2]));
-    const { dims, zooms } = state.ras;
-    state.preview = fromRas(moveVolumes([state.correctedR], dims, zooms, Rd, td, tongueCentre(state.rawR, dims, zooms))[0], state.ras);
-    refreshOverlay();
-  });
-}
-MOVE.forEach(id => $(id).addEventListener('input', movePreview));
-$('mvReset').addEventListener('click', () => { if (state.label && !state.frozen) { MOVE.forEach(id => { $(id).value = 0; $(id + 'V').textContent = 0; }); drawDials(); settingsChanged(); } });
-TOGGLES.forEach(id => $(id).addEventListener('change', settingsChanged));
-SLIDERS.forEach(id => {
-  $(id).addEventListener('input', () => { $(id + 'V').textContent = $(id).value; });
-  $(id).addEventListener('change', settingsChanged);
-});
 ML_SLIDERS.forEach(id => {
   $(id).addEventListener('input', () => { $(id + 'V').textContent = $(id).value; drawDials(); midlineLive(); });
   $(id).addEventListener('change', () => busy(async () => { await midlineLive(); await edit({}, 'midline'); }));
@@ -1121,6 +989,7 @@ $('midlineMode').addEventListener('change', () => { $('midlineMode').blur(); bus
 $('mlReset').addEventListener('click', () => busy(async () => { setMidlineControls(defaultMidline()); await midlineLive(); await edit({}, 'midline reset'); }));
 $('showCorrected').addEventListener('change', async () => { updateQc(); await busy(refreshOverlay); });
 $('showMidline').addEventListener('change', () => midlineLive());
+$('midlineFold').addEventListener('toggle', () => { showFold(); midlineLive(); });
 $('opacity').addEventListener('input', setOpacity);
 $('toggleSeg').addEventListener('click', () => { toggleSeg(); $('toggleSeg').blur(); });
 $('notes').addEventListener('change', () => state.label && edit({}, 'notes'));

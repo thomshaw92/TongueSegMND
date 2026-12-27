@@ -8,7 +8,7 @@ const tree = {
   'derivatives/lats/longitudinal': ['sub-01/', 'sub-02/', 'sub-04/', 'notes.txt'],
   [L]: ['details/', 'qc/', 'inputs.txt', 'work.zip', 'sub-01_flags.json', 'sub-01_template.nii.gz', 'sub-01_template_labels.nii.gz',
     'sub-01_ses-01_labels.nii.gz', 'sub-01_ses-2_labels.nii.gz', 'sub-01_volumes.csv'],
-  [`${L}/details/sst`]: ['T_template0.nii.gz', 'sst_seg.nii.gz', 'sst_seg_refined.nii.gz', 'sst_seg_autofix.nii.gz', 'T_template0_tongueN4.nii.gz', 'sst_seg_tongue_prob.nii.gz', 'autofix.json', 'midline.json'],
+  [`${L}/details/sst`]: ['T_template0.nii.gz', 'sst_seg.nii.gz', 'sst_seg_refined.nii.gz', 'sst_seg_autofix.nii.gz', 'midline.json'],
   [`${L}/details/pre_qa`]: ['midline.json'],
   'derivatives/lats/longitudinal/sub-02': ['details/'],
   'derivatives/lats/longitudinal/sub-02/details/sst': ['sst_seg.nii.gz'],
@@ -43,15 +43,11 @@ test('discover finds templates and sessions, skips incomplete runs', async () =>
   assert.deepStrictEqual(items.map(i => `${i.pass}:${i.id}`),
     ['template:sub-01', 'session:sub-01_ses-01', 'session:sub-01_ses-2', 'template:sub-03_ses-01', 'session:sub-03_ses-01_single']);
   const t = items[0];
-  assert.strictEqual(t.labelsIn.at(-1), 'sst_seg_refined.nii.gz', 'the untrimmed labels, so the app can redo the fixes');
   assert.deepStrictEqual(t.image, ['derivatives', 'lats', 'longitudinal', 'sub-01', 'sub-01_template.nii.gz'], 'raters see the ordinary template');
-  assert.deepStrictEqual(t.labelsIn.slice(-3), ['details', 'sst', 'sst_seg_refined.nii.gz']);
-  assert.strictEqual(t.fixImage.at(-1), 'T_template0_tongueN4.nii.gz', 'the fixes use the tongue-N4 image');
-  assert.strictEqual(items[3].fixImage, null);
+  assert.deepStrictEqual([t.labelsIn, t.unfixed].map(p => p.slice(-3).join('/')), ['details/sst/sst_seg_autofix.nii.gz', 'details/sst/sst_seg_refined.nii.gz'], 'after and before the fixes');
+  assert.deepStrictEqual([items[3].labelsIn.at(-1), items[3].unfixed], ['sst_seg.nii.gz', null], 'a run without the fixes');
   assert.strictEqual(items[3].image.at(-1), 'sub-03_ses-01_template.nii.gz');
-  assert.strictEqual(t.prob.at(-1), 'sst_seg_tongue_prob.nii.gz', 'tongue probability map for the confidence cut');
-  assert.strictEqual(items[3].prob, null);
-  assert.deepStrictEqual(t.midline, ['derivatives', 'lats', 'longitudinal', 'sub-01', 'details', 'pre_qa', 'midline.json'], 'the original LATS plane, not a re-applied one');
+  assert.deepStrictEqual(t.midline.map(p => p.slice(-2).join('/')), ['sst/midline.json', 'pre_qa/midline.json'], 'the plane the sessions carry, then the one from before a re-apply');
   assert.deepStrictEqual(t.qaFolder, ['derivatives', 'lats-qa', 'sub-01', 'anat']);
   const s = items[2];
   assert.deepStrictEqual(s.image, ['sub-01', 'ses-2', 'anat', 'sub-01_ses-2_T1w.nii.gz']);
@@ -101,29 +97,26 @@ test('session labels follow the names LATS recorded, not a guess from the image'
   assert.deepStrictEqual([s01.map(i => i.id), new Set(s01.map(i => [...i.qaFolder, i.sidecar].join('/'))).size], [['sub-01_tp00', 'sub-01_tp01'], 2], 'two images of one session: two records');
 });
 
-test('a template opens with the labels LATS fixed and the settings LATS used', async () => {
-  const t = (await Q.discover(list, readJson, sha))[0];
-  assert.deepStrictEqual([t.auto, t.madeWith].map(p => p.slice(-3).join('/')), ['details/sst/sst_seg_autofix.nii.gz', 'details/sst/autofix.json']);
-  const made = { sl_trim_layers: 1, il_trim_layers: 4, trim_sd: 1.5, prob_cut: 0.9, dark_sd: 2, side_shave: false, dark_on: 'template' };
-  assert.deepStrictEqual(Q.runSettings({ ...made, smooth_mm: 2 }), { slTrim: 1, ilTrim: 4, trimSd: 1.5, probCut: 0.9, darkSd: 2, shave: false, darkOnTemplate: true });
-  assert.deepStrictEqual([Q.runSettings({ dark_on: 'n4' }), Q.runSettings(undefined)], [{ darkOnTemplate: false }, {}], 'an older run: the rest stays as the app has it');
-  const lats = readFileSync(new URL('../../../lats/nodes/autofix.py', import.meta.url), 'utf8');
-  for (const k of Object.keys(made)) assert.ok(lats.includes(`"${k}": `), `LATS writes ${k}`);
+test('the sessions of a template included as LATS left it need no re-apply', async () => {
+  const [t, , , before] = await Q.discover(list, readJson, sha), r = { status: 'done', decision: 'include', unchanged: true };
+  assert.deepStrictEqual([Q.asLats(t, r), Q.asLats(before, r)], [true, false], 'a run that carries earlier QA labels does');
+  for (const c of [{ status: 'in progress' }, { decision: 'fix' }, { decision: 'exclude' }, { unchanged: false }])
+    assert.strictEqual(Q.asLats(t, { ...r, ...c }), false, JSON.stringify(c));
 });
 
 test('records, tsv and resume', async () => {
   const items = await Q.discover(list, readJson, sha);
   let r = Q.newRecord(items[0]);
   r = Q.touch({ ...r, mri_quality: 4, seg_quality_final: 4, status: 'done', decision: 'include', notes: 'tab\there',
-    options_changed: 'slTrim=3; mirror=on', midline: { mode: 'lats', shift_mm: 1.5, yaw_deg: -4, roll_deg: 0 } }, 'TS', 'save', new Date('2026-11-11T09:00:00Z'));
+    unchanged: false, midline: { mode: 'lats', shift_mm: 1.5, yaw_deg: -4, roll_deg: 0 } }, 'TS', 'save', new Date('2026-11-11T09:00:00Z'));
   assert.strictEqual(r.rater, 'TS'); assert.strictEqual(r.updated, '2026-11-11T09:00:00.000Z'); assert.strictEqual(r.history.length, 1);
   const lines = Q.toTsv([r]).trim().split('\n');
   assert.strictEqual(lines[0].split('\t').length, Q.TSV_COLUMNS.length);
   const row = Object.fromEntries(Q.TSV_COLUMNS.map((c, i) => [c, lines[1].split('\t')[i]]));
   assert.strictEqual(row.mri_disposition, 'Pass'); assert.strictEqual(row.seg_disposition, 'Pass'); assert.strictEqual(row.notes, 'tab here');
   assert.strictEqual(row.exclude_reason, 'n/a');
-  assert.deepStrictEqual([row.options_changed, row.midline_mode, row.midline_shift_mm, row.midline_yaw_deg, row.midline_roll_deg],
-    ['slTrim=3; mirror=on', 'lats', '1.5', '-4', '0']);
+  assert.deepStrictEqual([row.unchanged, row.midline_mode, row.midline_shift_mm, row.midline_yaw_deg, row.midline_roll_deg],
+    ['false', 'lats', '1.5', '-4', '0']);
   assert.ok(!Q.TSV_COLUMNS.includes('seg_quality_raw'), 'labels are rated once, after the fixes');
   const recs = { 'template:sub-01': r };
   assert.strictEqual(Q.nextToDo(items, recs), 1);
@@ -132,12 +125,12 @@ test('records, tsv and resume', async () => {
   assert.strictEqual(Q.nextToDo(items, all), -1);
 });
 
-test('a template is reopened when LATS rewrites its image or starting labels', async () => {
-  const hashed = async (p) => (['sub-01_template.nii.gz', 'sst_seg_refined.nii.gz'].includes(p.at(-1)) ? `H:${p.at(-1)}` : sha(p));
+test('a template is reopened when LATS rewrites its image or labels', async () => {
+  const hashed = async (p) => (['sub-01_template.nii.gz', 'sst_seg_autofix.nii.gz'].includes(p.at(-1)) ? `H:${p.at(-1)}` : sha(p));
   const t = (await Q.discover(list, readJson, hashed))[0];
   assert.deepStrictEqual([t.templateSha, t.labelsInSha], [undefined, undefined], 'discover reads no template image');
   await Q.hashTemplate(t, hashed);
-  assert.deepStrictEqual([t.templateSha, t.labelsInSha], ['H:sub-01_template.nii.gz', 'H:sst_seg_refined.nii.gz'], 'the files re-apply hashes');
+  assert.deepStrictEqual([t.templateSha, t.labelsInSha], ['H:sub-01_template.nii.gz', 'H:sst_seg_autofix.nii.gz']);
   const r = { status: 'done', template_sha256: t.templateSha, labels_in_sha256: t.labelsInSha };
   assert.deepStrictEqual([Q.stale(t, r), Q.stale(t, { status: 'done' })], [false, false], 'records without hashes stay done');
   assert.ok(Q.stale(t, { ...r, template_sha256: 'old' }) && Q.stale(t, { ...r, status: 'in progress', labels_in_sha256: 'old' }));
