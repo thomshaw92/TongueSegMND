@@ -27,7 +27,7 @@ def test_pieces_go_to_what_surrounds_them():
     lab[15, 15, 10] = 4
     out = drop_pieces(lab, (1, 1, 1))
     assert not out[11:13, 9:11, 16:19].any(), "blob outside the tongue removed"
-    assert out[15, 15, 10] == 1, "speck inside the tongue joins its neighbour"
+    assert out[15, 15, 10] == 1, "an unconnected component inside the tongue joins its neighbour"
     thin = tongue()
     thin[16:19, 6:14, 5:9] = 1
     thin[17:19, 6:14, 5:9] = 3
@@ -185,7 +185,7 @@ def test_session_fix_keeps_left_right_and_muscles_consistent(tmp_path):
     m, s = (np.asanyarray(nib.load(p).dataobj).astype(int) for p in (main, side))
     assert main.endswith("labels/tp01.nii.gz") and side.endswith("lateral/tp01.nii.gz")
     assert (m == s % 100).all(), "muscle labels follow the left-right labels"
-    assert faces(s) < faces(lat) and ((s > 0) == (lat > 0)).all(), "specks join their neighbours; the outline is not smoothed"
+    assert faces(s) < faces(lat) and ((s > 0) == (lat > 0)).all(), "unconnected components join their neighbours; the outline is not smoothed"
 
 
 def test_no_inferior_longitudinal_above_superior_longitudinal():
@@ -393,12 +393,12 @@ def test_even_layer_fills_vertical_teeth_and_keeps_the_superior_longitudinal_vol
     assert min(depth) == max(depth) == 4, "one even depth under the flat dorsum: no tooth, no hanging patch"
 
 
-def test_muscle_smoothing_keeps_the_outline_and_absorbs_specks():
+def test_muscle_smoothing_keeps_the_outline_and_absorbs_unconnected_components():
     lab = tongue()
-    lab[11, 9, 8] = 1                               # a vertical speck inside genioglossus
+    lab[11, 9, 8] = 1                               # an unconnected component of vertical inside genioglossus
     out = smooth_muscles(lab, (1.0, 1.0, 1.0))
     assert ((out > 0) == (lab > 0)).all(), "the outline stays"
-    assert out[11, 9, 8] == 4 and set(np.unique(out[lab > 0])) == {1, 2, 3, 4}, "the speck goes, every muscle stays"
+    assert out[11, 9, 8] == 4 and set(np.unique(out[lab > 0])) == {1, 2, 3, 4}, "the unconnected component goes, every muscle stays"
 
 
 def test_genioglossus_only_under_vertical():
@@ -425,11 +425,11 @@ def test_vertical_hooking_under_genioglossus_becomes_genioglossus():
 
 def test_each_muscle_ends_in_one_piece():
     lab = tongue()
-    lab[12, 15, 10] = 2                             # a superior longitudinal speck inside vertical
-    lab[6, 16, 12] = 4                              # a genioglossus speck
-    lab[12, 17, 6] = 3                              # an inferior longitudinal speck; its two sides are 72 mm3 each
+    lab[12, 15, 10] = 2                             # an unconnected component of superior longitudinal inside vertical
+    lab[6, 16, 12] = 4                              # an unconnected component of genioglossus
+    lab[12, 17, 6] = 3                              # an unconnected component of inferior longitudinal; its two sides are 72 mm3 each
     out = one_piece(lab, (1, 1, 1))
-    assert out[12, 15, 10] == 1 and out[6, 16, 12] == 1 and out[12, 17, 6] == 1, "specks join the muscle around them"
+    assert out[12, 15, 10] == 1 and out[6, 16, 12] == 1 and out[12, 17, 6] == 1, "unconnected components join the muscle around them"
     assert (out[lab == 3] == 3).sum() == 144, "both sides of inferior longitudinal stay"
     assert ((out > 0) == (lab > 0)).all() and (out[lab == 2] == 2).sum() == (lab == 2).sum() - 1
 

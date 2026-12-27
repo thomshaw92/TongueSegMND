@@ -74,6 +74,7 @@
 
   /* scan_id -> {mri, seg, notes, tooth, toothVol, toothShape, rated_at, rater} */
   var records = new Map();
+  var others = new Map();   // rows of a loaded CSV for scans not in this build, saved again as they were
   var counts = { rated: 0, partial: 0 };
   var idx = 0;
   var focus = 'mri';                // which scale the next digit fills
@@ -1025,6 +1026,7 @@
         s.order === undefined ? i : s.order
       ].map(q).join(','));
     }
+    others.forEach(function (row) { out.push(row.map(q).join(',')); });
     return out.join('\n');
   }
 
@@ -1071,7 +1073,11 @@
       var r = rows[i];
       if (!r.length || (r.length === 1 && r[0] === '')) continue;
       var id = (r[col.scan_id] || '').trim();
-      if (!INDEX_BY_ID.has(id)) { unknown++; continue; }
+      if (!INDEX_BY_ID.has(id)) {
+        unknown++;
+        if (id) others.set(id, CSV_HEADER.map(function (h) { return col[h] >= 0 ? r[col[h]] : ''; }));
+        continue;
+      }
       /* Columns are matched by header name; a missing column reads as empty. */
       var tflag = col.tooth_artefact >= 0 ? boolOf(r[col.tooth_artefact]) : false;
       var inc = normRec({
@@ -1303,7 +1309,7 @@
       ckDirty = !!had || ckPending;
       setStatus('ok', (had ? 'merged ' : 'resumed ') + res.applied + ' rating(s) from the CSV on disk' +
         (res.skipped ? ' \u00b7 kept ' + res.skipped + ' newer rating(s) from this browser' : '') +
-        (res.unknown ? ' \u00b7 ' + res.unknown + ' unknown scan_id(s) ignored' : ''));
+        (res.unknown ? ' \u00b7 ' + res.unknown + ' scan(s) not in this build, kept in the CSV' : ''));
     }).catch(function () {
       setStatus('idle', 'server mode \u00b7 saving starts with your first rating');
     }).then(function () {
@@ -1694,7 +1700,7 @@
         setStatus(res.applied ? 'ok' : 'warn',
           'loaded ' + res.applied + ' rating(s)' +
           (res.skipped ? ' \u00b7 ' + res.skipped + ' kept local' : '') +
-          (res.unknown ? ' \u00b7 ' + res.unknown + ' unknown scan_id(s) ignored' : ''));
+          (res.unknown ? ' \u00b7 ' + res.unknown + ' scan(s) not in this build, kept in the CSV' : ''));
       };
       fr.onerror = function () { setStatus('err', 'Could not read that file.'); };
       fr.readAsText(f);

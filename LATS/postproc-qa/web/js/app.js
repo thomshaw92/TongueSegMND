@@ -17,7 +17,7 @@ const DARK_PROMPT_PCT = 5;
 const TOGGLES = Object.keys(GENTLE).filter(k => typeof GENTLE[k] === 'boolean');
 const SLIDERS = Object.keys(GENTLE).filter(k => typeof GENTLE[k] === 'number'), MOVE = SLIDERS.filter(k => k.startsWith('mv'));
 const ML_SLIDERS = ['mlShift', 'mlYaw', 'mlRoll'];
-const optionsChanged = (s) => Object.keys(GENTLE).filter(k => s[k] !== GENTLE[k])
+const optionsChanged = (s) => Object.keys(GENTLE).filter(k => s[k] !== state.ran[k])
   .map(k => `${k}=${typeof s[k] === 'boolean' ? (s[k] ? 'on' : 'off') : s[k]}`).join('; ');
 
 const scaleInfo = (scale) => Object.entries(Q.SCALES[scale])
@@ -133,7 +133,7 @@ const STEPS = [
     what: "Rate the template and each session's scan from 1 to 5; no labels are shown. Click a name to view that scan.",
     info: '<p>Anchors from Shaw et al. 2025 (Computers in Biology and Medicine), used verbatim:</p>' + scaleInfo('mri') },
   { key: 'surface', short: 'Surface', title: 'Correct the surface', template: true,
-    what: "These are LATS's automatic fixes, redone here from its unfixed labels. If the whole segmentation sits off, move it first. If a trim takes too much or too little, change its layers; B compares.",
+    what: "These are the labels as LATS fixed them. Changing a setting redoes the fixes from LATS's unfixed labels. If the whole segmentation sits off, move it first. If a trim takes too much or too little, change its layers; B compares.",
     info: ['move', 'cap', 'thin', 'clip', 'trims', 'dark', 'prob'].map(k => INFO[k]).join('') },
   { key: 'smooth', short: 'Smooth', title: 'Follow the dorsum and smooth', template: true,
     what: 'Check that the layers follow the corrected top of the tongue and that the edges are smooth.',
@@ -158,7 +158,7 @@ quality was rated in the template stream.</p>` },
 ];
 
 const state = { root: null, items: [], allItems: [], records: {}, pass: 'template', idx: -1, step: 0, image: null, label: null, raw: null,
-  corrected: null, ras: null, rawR: null, imageR: null, probR: null, correctedR: null, frozen: false, lats: null, plane: null, settings: { ...GENTLE }, nv: null, overlayUrl: null,
+  corrected: null, ras: null, rawR: null, imageR: null, probR: null, correctedR: null, frozen: false, lats: null, plane: null, settings: { ...GENTLE }, ran: { ...GENTLE }, auto: null, nv: null, overlayUrl: null,
   midlineUrl: null, bg: null, bgUrl: null, scan: 0, labelsHidden: false, allDone: false,
   writes: Promise.resolve(), seen: {}, busy: false, stepping: false, latsFlags: [], edit: { tool: 'nav', stroke: null, undo: [], muscles: [1] } };
 
@@ -172,7 +172,7 @@ const stepKey = () => (steps()[state.step] || {}).key;
 const rater = () => $('rater').value.trim().toUpperCase();
 const stepStore = (it) => 'tongueqa_step:' + (state.root ? state.root.name : '') + ':' + keyOf(it);
 const scanTargets = (it = cur()) => [{ name: 'template', item: it }, ...it.sessions.map(s => ({ name: s.ses, item: s }))];
-const waitingRuns = () => state.items.filter(i => i.pass === 'template' && i.sessions.length && !i.sessions[0].applied && rec(i).decision !== 'exclude').length;
+const waitingRuns = () => state.items.filter(i => i.pass === 'template' && i.sessions.length && !i.sessions[0].applied && !['exclude', 'fix'].includes(rec(i).decision)).length;
 
 let busyN = 0;
 async function busy(f) {
@@ -266,7 +266,8 @@ async function openRoot(handle) {
   const stale = state.items.filter(i => Q.stale(i, state.records[keyOf(i)]));
   for (const i of stale) {
     const r = state.records[keyOf(i)], q = i.pass === 'session' ? r.mri_quality : null;
-    state.records[keyOf(i)] = Q.touch({ ...Q.newRecord(i), mri_quality: q, status: q ? 'in progress' : 'to do', history: r.history },
+    state.records[keyOf(i)] = Q.touch({ ...Q.newRecord(i), mri_quality: q, status: q || r.notes ? 'in progress' : 'to do',
+      notes: r.notes, tongue_only: r.tongue_only, dental_artefact: r.dental_artefact, history: r.history },
       rater() || null, i.pass === 'session' ? 'reopened: LATS re-applied the template since' : 'reopened: LATS rewrote the template since');
     await saveRecord(i).catch(() => {});
   }
@@ -404,16 +405,19 @@ function loadItem(i) {
     const j = it.midline && await readJson(it.midline);
     if (j && j.mode !== 'qa' && [j.point_mm, j.normal].every(a => Array.isArray(a) && a.length === 3)) state.lats = { point: j.point_mm, normal: j.normal };
     $('midlineMode').querySelector('option[value=lats]').disabled = !state.lats;
-    state.settings = { ...GENTLE, ...r.steps };
-    if (!state.probR) state.settings.probCut = 0;
+    const auto = it.auto && await loadNifti(it.auto).catch(() => null);
+    state.auto = auto && auto.dims.every((d, k) => d === label.dims[k]) ? Int32Array.from(auto.dataC, v => Math.round(v)) : null;
+    state.ran = { ...GENTLE, ...Q.runSettings(it.madeWith && ((await readJson(it.madeWith)) || {}).settings) };
+    state.settings = { ...state.ran, ...r.steps };
+    if (!state.probR) state.ran.probCut = state.settings.probCut = 0;
     writeControls(state.settings);
     setMidlineControls(r.midline && (r.midline.mode !== 'lats' || state.lats) ? r.midline : defaultMidline());
     state.frozen = false; state.preview = null;
-    if (r.touched_up && r.labels) {
-      try {
-        state.corrected = Int32Array.from((await loadNifti([...it.qaFolder, r.labels])).dataC, v => Math.round(v));
-        state.frozen = true;
-      } catch { r.touched_up = false; }
+    const byHand = r.labels ? r.touched_up && [...it.qaFolder, r.labels] : it.edited;
+    if (byHand) {
+      try { state.corrected = Int32Array.from((await loadNifti(byHand)).dataC, v => Math.round(v)); state.frozen = true; } catch (e) {
+        loadFailed(it, `Could not read the hand-edited labels of ${it.id}: ${e.message}.`); return;
+      }
     }
     $('notes').value = r.notes || ''; $('dental').checked = !!r.dental_artefact; $('tongueOnly').checked = !!r.tongue_only;
     $('touchPanel').hidden = !r.touch_pending; $('excludePanel').hidden = true; $('editPanel').hidden = true;
@@ -474,8 +478,9 @@ async function recompute() {
   state.drawn = null;
   if (state.pass === 'session') { state.corrected = state.raw; state.correctedR = state.rawR; }
   else if (!state.frozen) {
-    state.correctedR = runPipeline(state.rawR, state.imageR, state.ras.dims, state.ras.zooms, state.settings, state.probR,
-      state.lats && { affine: state.ras.affine, ...state.lats }, state.templateR);
+    state.correctedR = state.auto && !optionsChanged(state.settings) ? toRas(state.auto, state.ras)   // as LATS fixed them
+      : runPipeline(state.rawR, state.imageR, state.ras.dims, state.ras.zooms, state.settings, state.probR,
+        state.lats && { affine: state.ras.affine, ...state.lats }, state.templateR);
     state.corrected = fromRas(state.correctedR, state.ras);
   } else state.correctedR = toRas(state.corrected, state.ras);
   state.plane = state.pass === 'template' ? currentPlane() : null;
@@ -749,13 +754,13 @@ async function dropHeld(it) {   // a change to a finished item not included agai
   if (d) { state.records[keyOf(it)] = d; state.seen[keyOf(it)] = d.updated; }
 }
 async function writeTsv() {
-  const rows = [];
+  const rows = [], out = new Set(state.allItems.filter(i => i.pass === 'template' && rec(i).decision === 'exclude').flatMap(t => t.sessions));
   for (const i of state.allItems) {
     if (state.records[keyOf(i)].status === 'to do') continue;   // no row; skips thousands of reads on a slow drive
     const d = await readJson([...i.qaFolder, i.sidecar]);
     if (!d) continue;
     if (!held(i)) { state.records[keyOf(i)] = d; state.seen[keyOf(i)] = d.updated; }
-    if (d.status !== 'to do') rows.push(d);
+    if (d.status !== 'to do') rows.push(out.has(i) ? { ...d, decision: 'exclude', exclude_reason: 'template excluded' } : d);
   }
   await writeFile([...Q.QA_DIR, 'qa.tsv'], Q.toTsv(rows.sort((a, b) => (a.pass + a.item).localeCompare(b.pass + b.item))));
 }
@@ -899,7 +904,7 @@ function stroke(e) {
 const touchPending = () => !!rec().touch_pending && (status('Press Reload edited labels first, so the edits saved in ITK-SNAP are kept.'), true);
 function afterEdit(action) {
   if (!state.label) return Promise.resolve(false);
-  const it = cur(), first = !state.frozen;
+  const it = cur(), first = !rec(it).touched_up;
   return busy(async () => {
     if (rec(it).status !== 'done') {
       if (!(await onDiskOk(it))) return false;

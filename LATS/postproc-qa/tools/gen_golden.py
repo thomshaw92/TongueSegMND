@@ -24,7 +24,7 @@ L[r < 9.5] = R.SUPLONG          # outer shell
 L[r < 7.5] = R.VERTICAL
 L[r < 4.5] = R.GENIO
 L[(np.abs(xx-cx) < 2.2) & (r < 8.5) & (r > 4.5)] = R.INFLONG   # a paired-ish strip
-# a detached sup-long speckle (to exercise largest-CC cleanup)
+# an unconnected component of sup-long (to exercise largest-CC cleanup)
 L[2:4, 2:4, 2:4] = R.SUPLONG
 
 # image: tissue ~1.0 inside, gap ~0.3 (dark) outside, + light noise
@@ -86,7 +86,7 @@ P1[11, 13, 12] = R.SUPLONG; P1[11, 9, 9] = R.GENIO; P1[3:5, 12:14, 13:15] = R.VE
 P1[13, 6, 6] = R.INFLONG
 dump("one_piece_label", P1)
 dump("one_piece", R.one_piece(P1, ZOOMS))
-assert R.one_piece(P1, ZOOMS)[13, 6, 6] != R.INFLONG, "the speck of inferior longitudinal goes"
+assert R.one_piece(P1, ZOOMS)[13, 6, 6] != R.INFLONG, "the small unconnected component of inferior longitudinal goes"
 json.dump({k: list(R.muscle_band(img, L, k, 2.0)) for k in (R.SUPLONG, R.INFLONG)}, open(os.path.join(OUT, "muscle_band.json"), "w"))
 O = L.copy()
 O[(O == R.SUPLONG) & (np.arange(NX)[:, None, None] < 6)] = R.INFLONG

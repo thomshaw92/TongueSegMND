@@ -12,11 +12,11 @@ npm run serve
 Then open http://localhost:8000, enter your initials and open a BIDS folder whose `derivatives/lats`
 holds LATS outputs, or a folder with LATS runs up to two folders down, where each session's scan is found by the path LATS
 recorded for it. If `derivatives/lats-qa/qa_scope.txt` exists in that folder (one run folder name per line), only
-those runs are shown. The app has two streams, done in order.
+those runs are shown, in that order. The app has two streams, done in order.
 
 1. **Templates**, one per run, in five steps:
    1. rate the template and each session's scan, with no labels shown;
-   2. correct the surface, first moving or turning the whole segmentation if it is out of place;
+   2. check the labels as LATS fixed them and correct the surface, first moving or turning the whole segmentation if it is out of place;
    3. follow the dorsum and smooth;
    4. check the midline;
    5. rate the corrected labels and decide: include, edit by hand (in the app or in ITK-SNAP), or exclude. If the
@@ -33,7 +33,7 @@ those runs are shown. The app has two streams, done in order.
    need checking again.
 
 Each step has an information button. Labels, a JSON record per item (ratings, settings, midline, decision,
-rater and time) and `qa.tsv` (including the options changed from the defaults) are written to
+rater and time) and `qa.tsv` (including the options changed from the run's own) are written to
 `derivatives/lats-qa`, named after the image (`*_desc-qa_dseg.nii.gz`). Work is saved as you go; reopening the
 folder resumes at the first unfinished item.
 

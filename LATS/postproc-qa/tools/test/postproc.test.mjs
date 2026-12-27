@@ -28,13 +28,13 @@ const eqInt = (a, golden, name) => {
 };
 
 test('erode6', () => eqInt(P.erode6(u8(lab.data), dims), load('erode6'), 'erode6'));
-test('majorCC (sup-long, and a paired muscle with a speck)', () => {
+test('majorCC (sup-long, and a paired muscle with a small unconnected component)', () => {
   const sl = Uint8Array.from(lab.data.map(v => v === 2 ? 1 : 0));
   eqInt(P.majorCC(sl, dims), load('major_cc'), 'majorCC');
   const pair = Uint8Array.from(load('pair_mask').data), kept = P.majorCC(pair, dims);
   eqInt(kept, load('major_cc_pair'), 'majorCC pair');
   const n = (a) => a.reduce((s, v) => s + (v ? 1 : 0), 0);
-  assert.strictEqual(n(kept), 6 * 7 * 6 + 5 * 7 * 6, 'both bundles kept, speck dropped');
+  assert.strictEqual(n(kept), 6 * 7 * 6 + 5 * 7 * 6, 'both bundles kept, unconnected component dropped');
 });
 test('largestPiece keeps only the first of two equal pieces, as LATS does', () => {
   const d = [5, 2, 2], two = new Int32Array(20);
@@ -184,7 +184,7 @@ test('thin and clip relabel removed superior longitudinal as another muscle', ()
   const clip = P.suplongInferiorClip(L, dims), [, ny, nz] = dims;
   let zmin = nz; L.forEach((v, i) => { if (v === 1) zmin = Math.min(zmin, i % nz); });
   assert.strictEqual(clip.filter((v, i) => v === 2 && i % nz < zmin).length, 0, 'no superior longitudinal below the lowest vertical');
-  assert.strictEqual(count(clip, 0), count(L, 0) + 8, 'only the detached 8-voxel speck is removed');
+  assert.strictEqual(count(clip, 0), count(L, 0) + 8, 'only the unconnected component of 8 voxels is removed');
 });
 
 test('clean keeps a small (atrophied) inferior longitudinal side', () => {
@@ -197,21 +197,21 @@ test('clean keeps a small (atrophied) inferior longitudinal side', () => {
   assert.ok(small > 0, 'thin side kept');
 });
 
-test('clean keeps a 2-voxel-thick genioglossus side and drops specks', () => {
+test('clean keeps a 2-voxel-thick genioglossus side and drops unconnected components', () => {
   const dims = [24, 14, 12], [nx, ny, nz] = dims, V = new Int32Array(nx * ny * nz), at = (x, y, z) => (x * ny + y) * nz + z;
   const box = (x0, x1, y0, y1, z0, z1, v) => { for (let x = x0; x < x1; x++) for (let y = y0; y < y1; y++) for (let z = z0; z < z1; z++) V[at(x, y, z)] = v; };
   box(1, 23, 1, 13, 1, 11, 1);
   box(3, 9, 3, 10, 3, 9, 4);        // healthy genioglossus side, 252 voxels
   box(16, 18, 3, 10, 3, 9, 4);      // atrophied side, 2 voxels thick, 84 voxels (a third)
-  box(12, 14, 2, 3, 9, 10, 4);      // genioglossus speck, 2 voxels
-  box(12, 13, 11, 12, 2, 7, 3);     // inferior longitudinal speck, 5 voxels
+  box(12, 14, 2, 3, 9, 10, 4);      // unconnected component of genioglossus, 2 voxels
+  box(12, 13, 11, 12, 2, 7, 3);     // unconnected component of inferior longitudinal, 5 voxels
   const out = P.cleanLabels(V, dims, [1, 1, 1]), n = (v) => out.filter((w) => w === v).length;
-  assert.strictEqual(n(4), 252 + 84, 'both genioglossus sides kept whole, speck dropped');
-  assert.strictEqual(n(3), 0, 'inferior longitudinal speck dropped');
+  assert.strictEqual(n(4), 252 + 84, 'both genioglossus sides kept whole, unconnected component dropped');
+  assert.strictEqual(n(3), 0, 'unconnected component of inferior longitudinal dropped');
   assert.strictEqual(out.filter((w) => w > 0).length, V.filter((w) => w > 0).length, 'no tissue lost');
 });
 
-test('clean removes a blob outside the tongue and gives an inner speck to its neighbour', () => {
+test('clean removes a blob outside the tongue and gives an unconnected component inside it to its neighbour', () => {
   const dims = [16, 16, 16], [, ny, nz] = dims, V = new Int32Array(16 ** 3), at = (x, y, z) => (x * ny + y) * nz + z;
   for (let x = 2; x < 14; x++) for (let y = 2; y < 14; y++) for (let z = 2; z < 10; z++) V[at(x, y, z)] = x < 7 ? 4 : 1;
   for (let x = 9; x < 11; x++) for (let y = 7; y < 9; y++) for (let z = 10; z < 13; z++) V[at(x, y, z)] = 4;
