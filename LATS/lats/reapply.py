@@ -59,9 +59,13 @@ def qa_hashes(config: LatsConfig) -> dict:
 
 
 def refix_template(config: LatsConfig) -> None:
-    """Runs the template's automatic fixes again with this LATS, from the run's unfixed template labels."""
+    """Runs the template's automatic fixes again with this LATS, from the run's unfixed template labels; where the network
+    had the muscles turned round, those come again from the atlas votes."""
     from .nodes.autofix import _autofix
+    from .nodes.prior import rename_turned
     sd = sst_dir(config.output_prefix)
+    if config.prior_refine:
+        rename_turned(config.output_prefix)
     labels, probs = (("sst_seg_refined.nii.gz", "sst_seg_atlas_probs.nii.gz") if config.prior_refine
                      else ("sst_seg.nii.gz", "sst_seg_probs.nii.gz"))
     if not (sd / probs).is_file():

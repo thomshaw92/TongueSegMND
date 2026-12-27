@@ -130,6 +130,7 @@ assert 0 < R.dark_share(DL, DI, 2.0) < 100
 TP = np.where(L > 0, 1.0, 0.0)
 TP[(L > 0) & (np.arange(NX)[:, None, None] < 7)] = 0.5
 TP[10:13, 12:15, :][(L[10:13, 12:15, :] == R.SUPLONG) & (np.arange(NZ) > NZ // 2)] = 0.5
+TP[14:18, 8:12, :][L[14:18, 8:12, :] == R.SUPLONG] = 0
 dump("tongue_prob", TP)
 dump("shave_side", R.shave_side(L))
 assert (R.shave_side(L) != L).any()

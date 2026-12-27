@@ -402,7 +402,7 @@ def reach(seed, allowed):
         out = grown
 
 
-def dark_cut(labels, image, k=3.0, floor=0.3):
+def dark_cut(labels, image, k=3.0, floor=0.35):
     """Removes thick dark tongue that joins the outside, except pieces centred in the lowest ``floor`` of the tongue's
     height: the base of genioglossus is darker than the rest."""
     fg = labels > 0
@@ -536,8 +536,9 @@ def run_pipeline(labels, image, zooms, steps, tongue_prob=None, mirror=None, dar
     if steps.get("dark_sd"):
         out = dark_cut(out, dark_image if steps.get("dark_on_template") and dark_image is not None else image, steps["dark_sd"])
     if steps.get("prob_cut") and tongue_prob is not None:
-        unsure = (out > 0) & (tongue_prob < steps["prob_cut"])
-        out = fill_nearest(np.where(unsure, 0, out), unsure, background=True)
+        some = np.where(tongue_prob > 0, out, 0)
+        unsure = (some > 0) & (tongue_prob < steps["prob_cut"])
+        out = fill_nearest(np.where(unsure, 0, some), unsure, background=True)
         if steps.get("sl_cap"):
             out = sl_cap(out, zooms)
     if steps.get("smooth"):

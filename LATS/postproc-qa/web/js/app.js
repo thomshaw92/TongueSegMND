@@ -39,7 +39,7 @@ outside that muscle's own band (its median plus or minus the band's robust SDs, 
 the labels gave it, before the cap and thin), up to the set number of layers; 0 turns a trim
 off. The image is bias-corrected within the tongue first.</p>`,
   dark: `<p><b>Dark cut</b> removes tongue darker than the tongue's median minus the set robust SDs, where the dark region is
-thick (it survives an opening two voxels deep) and joins the outside; 0 turns it off. Dark pieces centred in the lowest 30% of
+thick (it survives an opening two voxels deep) and joins the outside; 0 turns it off. Dark pieces centred in the lowest 35% of
 the tongue's height stay: the base of genioglossus is darker than the rest. It measures the bias-corrected image,
 unless <b>measured on the template itself</b> is ticked: then a dark front that the bias correction evens out is still
 found. When the dark cut at 2 SD, measured on the template, would remove more than ${DARK_PROMPT_PCT}% of the corrected

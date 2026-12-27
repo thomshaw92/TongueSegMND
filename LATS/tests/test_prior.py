@@ -8,7 +8,8 @@ import nibabel as nib
 import numpy as np
 import pytest
 
-from lats.utils.prior import tempered_bayes
+from lats.nodes.prior import rename_turned
+from lats.utils.prior import atlas_muscles, degrees_apart, tempered_bayes
 
 
 def test_tempered_bayes_follows_the_network_without_votes_and_the_atlases_with_them():
@@ -20,6 +21,61 @@ def test_tempered_bayes_follows_the_network_without_votes_and_the_atlases_with_t
     votes = np.array([[23, 0, 0, 0, 0], [0, 23, 0, 0, 0], [12, 11, 0, 0, 0], [17, 6, 0, 0, 0]], np.uint8)
     assert tempered_bayes(probs, votes)[0].tolist() == [0, 1, 1, 0], "removes tongue, adds tongue, a split vote follows the network"
     assert tempered_bayes(probs[3:], votes[3:], temperature=1)[0].tolist() == [1], "the last voxel turns on the temperature"
+
+
+def _turned():
+    """A tongue as 23 atlases have it, their votes (2 of them reach up into the palate), and a network with that tongue
+    upside down and the palate called genioglossus."""
+    lab = np.zeros((20, 20, 24), np.uint8)
+    lab[4:16, 3:17, 4:16] = 1
+    lab[4:16, 3:17, 13:16] = 2
+    lab[4:7, 5:15, 5:9] = lab[13:16, 5:15, 5:9] = 3
+    lab[7:13, 8:17, 4:9] = 4
+    net = lab.copy()
+    net[:, :, 4:16] = lab[:, :, 15:3:-1]
+    votes = 23 * (lab[..., None] == np.arange(5)).astype(np.uint8)
+    palate = (slice(6, 14), slice(6, 14), slice(16, 19))
+    net[palate], votes[palate] = 4, [21, 0, 2, 0, 0]
+    return lab, net, votes, np.where(net > 0, 0.999, 0.001).astype(np.float32)
+
+
+def test_a_turned_network_gets_its_muscles_from_the_atlases():
+    lab, net, votes, prob = _turned()
+    assert degrees_apart(net, votes, np.eye(4)) > 90 and degrees_apart(lab, votes, np.eye(4)) == 0
+    assert np.isnan(degrees_apart(np.where(net == 4, 1, net), votes, np.eye(4))), "no genioglossus, no angle"
+    labels, q = atlas_muscles(net, prob, votes, np.eye(4))
+    assert ((labels == lab) | (net > 0) & (lab == 0)).all(), "the atlases' muscles in the network's tongue"
+    assert np.allclose(q.sum(-1), 1) and ((1 - q[..., 0] > 0.5) == (lab > 0)).all(), "the palate has a label but no probability"
+    down = [a[:, :, ::-1] for a in (net, prob, votes)]
+    assert np.allclose(atlas_muscles(*down, np.diag([1, 1, -1, 1]))[1][:, :, ::-1], q), "stored top to bottom"
+    prob[4, 3:17, 4:16] = 0.3
+    votes[4, 3:17, 4:16] = [20, 3, 0, 0, 0]
+    net[4] = 0
+    assert not atlas_muscles(net, prob, votes, np.eye(4))[0][4].any(), "where neither is sure of tongue, background"
+
+
+def test_a_finished_run_with_a_turned_network_is_renamed(tmp_path):
+    lab, net, votes, prob = _turned()
+    sd, keep = tmp_path / "details/sst", tmp_path / "details/pre_qa"
+    save = lambda a, name: nib.save(nib.Nifti1Image(a, np.eye(4)), str(sd / name))
+    read = lambda name: np.asanyarray(nib.load(sd / name).dataobj)
+    rename_turned(tmp_path)
+    assert not list(tmp_path.iterdir()), "a run without votes is left alone"
+    (sd / "network").mkdir(parents=True)
+    for raw, turned in ((lab, False), (net, True)):
+        for a, name in ((raw, "sst_seg"), (net, "sst_seg_refined"), (prob, "sst_seg_tongue_prob"), (prob, "network/sst_seg_tongue_prob"), (votes, "atlas_votes")):
+            save(a, f"{name}.nii.gz")
+        (sd / "prior_refine.json").write_text(json.dumps({"temperature": 1.5, "atlas_failed": False}))
+        for _ in range(2):
+            rename_turned(tmp_path)
+            assert (read("sst_seg_refined.nii.gz")[lab > 0] == (lab if turned else net)[lab > 0]).all()
+            assert ((read("sst_seg_tongue_prob.nii.gz") >= 0.99) == ((lab if turned else net) > 0)).all()
+            r = json.loads((sd / "prior_refine.json").read_text())
+            assert r["muscles_from_atlases"] is turned and (r["network_turned_degrees"] > 25) is turned
+            assert keep.exists() is turned
+        assert not (sd / "sst_seg_atlas_probs.nii.gz").exists()
+    assert sorted(p.name for p in keep.iterdir()) == ["sst_seg_refined.nii.gz", "sst_seg_tongue_prob.nii.gz"]
+    assert (read(keep / "sst_seg_refined.nii.gz") == net).all() and (read(keep / "sst_seg_tongue_prob.nii.gz") == prob).all(), "as they were the first time"
 
 
 STUB_REG = """#!{py}
@@ -95,9 +151,33 @@ def test_atlases_that_miss_are_retried_from_the_network_tongue_and_dropped_if_th
     save(lab, adir / "good_labels.nii.gz")
     seg, q, report = _atlas_step(*args, str(tmp_path / "probs.nii.gz"), str(adir), str(out))
     r = json.loads(open(report).read())
-    assert r["atlases_kept"] == 1 and len(r["atlases"]) == 5 and r["atlas_failed"] is True
+    assert r["atlases_kept"] == 1 and len(r["atlases"]) == 5 and r["atlas_failed"] is True and not r["muscles_from_atlases"]
     assert (np.asanyarray(nib.load(seg).dataobj) == raw).all(), "too few atlases: the network's own labels pass through"
     assert np.allclose(nib.load(q).get_fdata(), probs / probs.sum(-1, keepdims=True), atol=1e-6)
+
+
+def test_the_atlas_step_names_the_muscles_of_a_turned_network(tmp_path, monkeypatch):
+    from lats.nodes.prior import _atlas_step
+    lab, net, _, _ = _turned()
+    net = np.where(lab > 0, net, 0).astype(np.uint8)
+    bin_dir, adir, out = tmp_path / "bin", tmp_path / "atlases", tmp_path / "sst"
+    for d in (bin_dir, adir, out):
+        d.mkdir()
+    for name, text in (("antsRegistrationSyN.sh", STUB_REG), ("antsApplyTransforms", STUB_APPLY)):
+        (bin_dir / name).write_text(text.format(py=sys.executable))
+        (bin_dir / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{__import__('os').environ['PATH']}")
+    save = lambda a, p: nib.save(nib.Nifti1Image(a, np.eye(4)), str(p))
+    save(net, tmp_path / "net.nii.gz")
+    save(np.where(net[..., None] == np.arange(5), 0.996, 0.001).astype(np.float32), tmp_path / "probs.nii.gz")
+    save(np.random.default_rng(2).uniform(1, 2, lab.shape).astype(np.float32), tmp_path / "sst.nii.gz")
+    save(np.ones(lab.shape, np.float32), adir / "good_T1w.nii.gz")
+    save(lab, adir / "good_labels.nii.gz")
+    seg, q, report = _atlas_step(str(tmp_path / "sst.nii.gz"), str(tmp_path / "net.nii.gz"), str(tmp_path / "net.nii.gz"),
+                                 str(tmp_path / "probs.nii.gz"), str(adir), str(out))
+    r = json.loads(open(report).read())
+    assert r["muscles_from_atlases"] is True and r["network_turned_degrees"] > 90
+    assert (np.asanyarray(nib.load(seg).dataobj) == lab).all() and np.allclose(nib.load(q).get_fdata().sum(-1), 1, atol=1e-5)
 
 
 def test_retried_and_dropped_atlases_are_flagged(tmp_path):
@@ -107,11 +187,11 @@ def test_retried_and_dropped_atlases_are_flagged(tmp_path):
     (cfg.output_prefix / "details" / "sst").mkdir(parents=True)
     (cfg.output_prefix / "details" / "sst" / "prior_refine.json").write_text(json.dumps(
         {"atlas_failed": True, "atlases_kept": 11,
-         "atlases_retried": ["a", "b"], "atlases_dropped": ["b"]}))
-    assert {"atlas_failed", "atlas_retried", "atlas_dropped"} <= set(write_flags(cfg)["flags"])
+         "atlases_retried": ["a", "b"], "atlases_dropped": ["b"], "muscles_from_atlases": True}))
+    assert {"atlas_failed", "atlas_retried", "atlas_dropped", "network_turned"} <= set(write_flags(cfg)["flags"])
     (cfg.output_prefix / "details" / "sst" / "prior_refine.json").write_text(json.dumps(
         {"atlases_kept": 23, "atlases_retried": [], "atlases_dropped": []}))
-    assert not {"atlas_failed", "atlas_retried", "atlas_dropped"} & set(write_flags(cfg)["flags"])
+    assert not {"atlas_failed", "atlas_retried", "atlas_dropped", "network_turned"} & set(write_flags(cfg)["flags"])
 
 
 def test_the_atlas_step_checks(tmp_path):

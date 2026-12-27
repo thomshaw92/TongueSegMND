@@ -315,6 +315,17 @@ def test_empty_muscle_is_flagged(tmp_path):
     assert [f for f in write_flags(cfg)["flags"] if f.startswith("label_missing")] == ["label_missing_4"]
 
 
+def test_tongue_of_probability_zero_goes_after_the_dark_cut():
+    lab = tongue()
+    lab[6:18, 6:18, 16:19] = 2
+    img = np.where(lab > 0, 100.0, 0.0) + np.random.default_rng(0).normal(0, 5, lab.shape)
+    img[7:17, 7:17, 8:16] = 20.0
+    prob = np.zeros(lab.shape)
+    prob[..., :16] = lab[..., :16] > 0
+    out, _ = autofix(lab, img, (1, 1, 1), tongue_prob=prob, prob_cut=0.99)
+    assert not out[..., 16:].any() and out[8:16, 8:16, 8:15].all(), "the dark tongue under it never meets the outside, so it stays"
+
+
 def test_flags_read_the_labels_this_run_made(tmp_path):
     out = tmp_path / "out"
     (out / "details" / "sst").mkdir(parents=True)

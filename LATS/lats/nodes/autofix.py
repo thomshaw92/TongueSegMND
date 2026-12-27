@@ -212,7 +212,7 @@ def order_inflong(lab):
     return fill(lab, bad, ban=INFLONG) if bad.any() else lab
 
 
-def dark_cut(lab, image, k=3.0, floor=0.3):
+def dark_cut(lab, image, k=3.0, floor=0.35):
     """Removes thick dark tongue that joins the outside, except pieces centred in the lowest ``floor`` of the tongue's
     height: the base of genioglossus is darker than the rest."""
     fg = lab > 0
@@ -335,7 +335,8 @@ def autofix(lab, image, zooms, sl_layers=2, il_layers=3, k=2.0, tongue_prob=None
     if dark_sd:
         out = step("dark", dark_cut(out, image if dark_image is None else dark_image, dark_sd), out)
     if prob_cut:
-        out = step("prob_cut", fill(out, (out > 0) & (tongue_prob < prob_cut), background=True), out)
+        some = np.where(tongue_prob > 0, out, 0)
+        out = step("prob_cut", fill(some, (some > 0) & (tongue_prob < prob_cut), background=True), out)
         out = step("cap_after_cut", sl_cap(out, zooms), out)
     out = step("smooth", smooth(out, zooms), out)
     out = step("genio", genio_rules(out, zooms), out)
@@ -410,7 +411,7 @@ def _autofix(sst_labels, sst_image, output_dir, sl_layers=2, il_layers=3, k=2.0,
     hdr.set_data_dtype(np.uint8)
     path = Path(output_dir) / "sst_seg_autofix.nii.gz"
     nib.save(nib.Nifti1Image(apply_orientation(out, ornt_transform(ras, own)).astype(np.uint8), li.affine, hdr), str(path))
-    settings = {"sl_trim_layers": sl_layers, "il_trim_layers": il_layers, "trim_sd": k, "smooth_mm": 2.0, "smooth": "outline only", "sl_cap": "whole dorsum (vertical or genioglossus on top, surface under 60 degrees), again last", "sl_thin_keep": 0.9, "sl_clip": "none underneath vertical, per column", "sl_layer": "even depth under the upward-facing dorsum it covers (under 60 degrees), volume kept", "muscle_smooth_mm": 1.0, "genio_gap_mm": 4.0, "il_order": "none above superior longitudinal in its column or in the top quarter of its coronal slice, again before the last cap", "unhook_k": 1.25, "one_piece": "vertical, superior longitudinal, genioglossus; inferior longitudinal without pieces under 50 mm3; last", "prob_cut": prob_cut, "dark_sd": dark_sd, "dark_on": dark_on, "dark_floor": "pieces centred in the lowest 30% of the tongue's height stay", "side_shave": shave}
+    settings = {"sl_trim_layers": sl_layers, "il_trim_layers": il_layers, "trim_sd": k, "smooth_mm": 2.0, "smooth": "outline only", "sl_cap": "whole dorsum (vertical or genioglossus on top, surface under 60 degrees), again last", "sl_thin_keep": 0.9, "sl_clip": "none underneath vertical, per column", "sl_layer": "even depth under the upward-facing dorsum it covers (under 60 degrees), volume kept", "muscle_smooth_mm": 1.0, "genio_gap_mm": 4.0, "il_order": "none above superior longitudinal in its column or in the top quarter of its coronal slice, again before the last cap", "unhook_k": 1.25, "one_piece": "vertical, superior longitudinal, genioglossus; inferior longitudinal without pieces under 50 mm3; last", "prob_cut": prob_cut, "dark_sd": dark_sd, "dark_on": dark_on, "dark_floor": "pieces centred in the lowest 35% of the tongue's height stay", "side_shave": shave}
     (Path(output_dir) / "autofix.json").write_text(json.dumps({"settings": settings, "changed": changed}, indent=2) + "\n")
     return str(path)
 

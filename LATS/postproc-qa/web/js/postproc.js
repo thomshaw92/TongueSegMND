@@ -445,7 +445,7 @@ function dilate6(m, dims) {
 
 // Removes thick dark tongue that joins the outside, except pieces centred in the lowest floor of the tongue's height: the
 // base of genioglossus is darker than the rest.
-export function darkCut(labels, image, dims, k = 3, floor = 0.3) {
+export function darkCut(labels, image, dims, k = 3, floor = 0.35) {
   const nz = dims[2], fg = Uint8Array.from(labels, v => (v > 0 ? 1 : 0)), [lo] = muscleBand(image, fg, dims, 1, k);
   const dark = dilate6(dilate6(erode6(erode6(Uint8Array.from(fg, (f, i) => (f && image[i] < lo ? 1 : 0)), dims), dims), dims), dims);
   const seen = reach(Uint8Array.from(fg, f => 1 - f), Uint8Array.from(fg, (f, i) => (!f || dark[i] ? 1 : 0)), dims);
@@ -590,8 +590,9 @@ export function runPipeline(labels, image, dims, zooms, steps, tongueProb = null
   if (steps.order) out = orderInflong(out, dims);
   if (steps.darkSd) out = darkCut(out, steps.darkOnTemplate && darkImage ? darkImage : image, dims, steps.darkSd);
   if (steps.probCut && tongueProb) {
-    const unsure = Uint8Array.from(out, (v, k) => (v > 0 && tongueProb[k] < steps.probCut ? 1 : 0));
-    out = fillNearest(Int32Array.from(out, (v, k) => (unsure[k] ? 0 : v)), unsure, dims, -1, true);
+    const some = Int32Array.from(out, (v, k) => (tongueProb[k] > 0 ? v : 0));
+    const unsure = Uint8Array.from(some, (v, k) => (v > 0 && tongueProb[k] < steps.probCut ? 1 : 0));
+    out = fillNearest(some.map((v, k) => (unsure[k] ? 0 : v)), unsure, dims, -1, true);
     if (steps.slCap) out = slCap(out, dims, zooms);
   }
   if (steps.smooth) out = smoothLabels(out, dims, zooms, steps.sigma ?? 2);

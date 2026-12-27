@@ -82,7 +82,7 @@ def write_flags(config: LatsConfig) -> dict:
         p = json.loads(prior.read_text())
         values["atlases_kept"] = p.get("atlases_kept")
         flags += [f for f, key in (("atlas_failed", "atlas_failed"), ("atlas_retried", "atlases_retried"),
-                                   ("atlas_dropped", "atlases_dropped")) if p.get(key)]
+                                   ("atlas_dropped", "atlases_dropped"), ("network_turned", "muscles_from_atlases")) if p.get(key)]
     final, network = sst_dir(out) / "sst_seg_autofix.nii.gz", sst_dir(out) / "network" / "sst_seg_autofix.nii.gz"
     if refined and final.is_file() and network.is_file():
         fin, ref = (np.rint(np.asanyarray(nib.load(str(f)).dataobj)) > 0 for f in (final, network))
