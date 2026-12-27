@@ -43,7 +43,8 @@ Options:
                               none    no cross-sectional runs
       --cross-session LABEL   session used for cross-sectional runs (default: 01)
       --skip-done             leave out finished runs (the run folder has its *_flags.json)
-                              (with --qa: whose qa_applied.json matches the QA labels)
+                              (with --qa: whose qa_applied.json matches the QA labels, or
+                              whose template was included unchanged)
       --qa DIR                QA mode: list only runs with corrected template labels in DIR
                               (the QA app's derivatives/lats-qa), for lats_submit.sh --qa
   -h, --help                  show this help
@@ -131,6 +132,8 @@ qa_labels() {
 qa_included() { local j=${1%.nii.gz}.json; [ -f "$j" ] && grep -q '"status": "done"' "$j" && grep -q '"decision": "include"' "$j"; }
 qa_applied() {
   local j=${2%.nii.gz}.json
+  # included as LATS left it: the sessions already carry these labels
+  [ -e "$1/details/qa_applied.json" ] || { grep -q '"unchanged": true' "$j" 2>/dev/null; return; }
   grep -q "\"sha256\": \"$(sha256 "$2")\"" "$1/details/qa_applied.json" 2>/dev/null || return 1
   if [ -f "$j" ]; then grep -q "\"sidecar_sha256\": \"$(sha256 "$j")\"" "$1/details/qa_applied.json"
   else grep -q '"sidecar_sha256": null' "$1/details/qa_applied.json"; fi

@@ -31,7 +31,8 @@ template labels of the runs marked include, reusing each run's template and regi
 ./lats_submit.sh -l qa_lists/longitudinal.tsv -i lats-tongue.sif --qa /path/to/bids/derivatives/lats-qa
 ```
 and the same for `qa_lists/cross-sectional.tsv`. Give `lats_make_lists.sh --qa` the same options that made the original
-lists (for example `--cross all` or `--cross-session`), or runs those options added are left out. Each run keeps its original outputs in `details/pre_qa/` (a later
-re-apply replaces the previous re-apply's outputs) and records the applied labels in `details/qa_applied.json`; a run is redone
-only when its QA labels or QA record change. A run whose re-apply failed is redone by submitting again with `--qa`; a
-submit without `--qa` refuses a folder that has been through QA.
+lists (for example `--cross all` or `--cross-session`), or runs those options added are left out. A template included in
+the app without a change needs no re-apply and is skipped. Each run keeps its original outputs in `details/pre_qa/` (a
+later re-apply replaces the previous re-apply's outputs) and records the applied labels in `details/qa_applied.json`; a
+run is redone only when its QA labels or QA record change. A run whose re-apply failed is redone by submitting again with
+`--qa`; a submit without `--qa` refuses a folder that has been through QA.

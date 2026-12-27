@@ -264,6 +264,13 @@ def test_qa_mode_lists_submits_and_reapplies(bids, env, tmp_path):
     side.unlink()
     assert "no included QA labels" in task().stdout
 
+    (out / "details/qa_applied.json").unlink()
+    Path(env["STUB_LOG"]).unlink()
+    side.write_text('{\n  "status": "done",\n  "decision": "include",\n  "unchanged": true\n}\n')
+    assert "already applied" in task().stdout and not Path(env["STUB_LOG"]).exists(), "a template included as LATS left it"
+    _run("lats_make_lists.sh", "-b", bids, "-o", "q3", "--qa", qa, "--skip-done", env=env, cwd=tmp_path)
+    assert _rows(tmp_path / "q3/longitudinal.tsv") == []
+
 
 def test_task_binds_symlink_targets(env, tmp_path):
     raw = tmp_path / "raw"
