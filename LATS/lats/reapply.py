@@ -15,7 +15,7 @@ from nipype.pipeline import engine as pe
 
 from .config import LatsConfig
 from .utils.paths import (intermediate_dir, jacobian_dir, labels_dir, lateral_labels_dir, manifest_path, nipype_base_dir,
-                          pre_qa_dir, qa_applied_path, qc_dir, reg_dir, shape_dir, sst_dir, stats_dir)
+                          pre_qa_dir, qa_applied_path, qc_dir, reg_dir, replace_file, replace_text, shape_dir, sst_dir, stats_dir)
 
 DERIVED = (stats_dir, labels_dir, lateral_labels_dir, jacobian_dir, shape_dir, qc_dir,
            lambda out: sst_dir(out) / "midline.json", lambda out: sst_dir(out) / "sst_seg_lateralised.nii.gz",
@@ -119,6 +119,11 @@ def prepare_reapply(config: LatsConfig, refix: bool = False) -> dict:
     if before != now:
         raise ValueError(f"the sessions differ from the original run: {before} vs {now}")
     if refix:
+        made = sst_dir(out) / "autofix.json"
+        s = json.loads(made.read_text())["settings"] if made.is_file() else {}
+        was, now = (s.get("dark_sd", 3.0), s.get("dark_on", "n4")), (config.dark_sd, config.dark_on)
+        if was != now:
+            print("note: the dark cut changes from --dark-sd %s --dark-on %s to --dark-sd %s --dark-on %s" % (*was, *now), file=sys.stderr)
         refix_template(config)
     from .arrange import clear
     clear(out)
@@ -150,8 +155,8 @@ def write_applied(config: LatsConfig, read: dict) -> None:
     if failed:
         raise ValueError(f"{', '.join(failed)} could not be recomputed (error above), so the run is not marked as "
                          "re-applied; fix the cause, then run --qa-labels again")
-    shutil.copyfile(config.qa_labels, sst_dir(out) / "qa_labels.nii.gz")
-    qa_applied_path(out).write_text(json.dumps({
+    replace_file(sst_dir(out) / "qa_labels.nii.gz", lambda tmp: shutil.copyfile(config.qa_labels, tmp))
+    replace_text(qa_applied_path(out), json.dumps({
         "qa_labels": str(config.qa_labels), **hashes, "midline_from": qa_midline(config) or None,
     }, indent=2) + "\n")
 

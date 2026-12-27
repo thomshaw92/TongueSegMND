@@ -9,7 +9,7 @@ from nipype.pipeline import engine as pe
 from scipy import ndimage as ndi
 
 from ..config import LatsConfig
-from ..utils.paths import labels_dir, lateral_labels_dir, sst_dir
+from ..utils.paths import labels_dir, lateral_labels_dir, replace_file, sst_dir
 
 VERTICAL, SUPLONG, INFLONG, GENIO = 1, 2, 3, 4
 LABELS = (1, 2, 3, 4)
@@ -367,8 +367,9 @@ def _tongue_n4(image_path, labels, output_dir):
     mask = ndi.binary_dilation(np.asanyarray(labels.dataobj) > 0.5, FACE, iterations=max(1, round(5 / min(z))))
     mpath, opath = Path(output_dir) / "autofix_n4_mask.nii.gz", Path(output_dir) / "T_template0_tongueN4.nii.gz"
     nib.save(nib.Nifti1Image(mask.astype(np.uint8), labels.affine), str(mpath))
-    subprocess.run(["N4BiasFieldCorrection", "-d", "3", "-i", str(image_path), "-x", str(mpath), "-o", str(opath),
-                    "-s", "1", "-c", "[100x100x100x100,1e-7]", "-b", "[30]"], check=True, capture_output=True)
+    replace_file(opath, lambda tmp: subprocess.run(
+        ["N4BiasFieldCorrection", "-d", "3", "-i", str(image_path), "-x", str(mpath), "-o", str(tmp),
+         "-s", "1", "-c", "[100x100x100x100,1e-7]", "-b", "[30]"], check=True, capture_output=True))
     img = np.asanyarray(nib.load(str(opath)).dataobj).astype(np.float32)
     mpath.unlink()
     return img
@@ -384,6 +385,7 @@ def _autofix(sst_labels, sst_image, output_dir, sl_layers=2, il_layers=3, k=2.0,
     from nibabel.orientations import apply_orientation, axcodes2ornt, io_orientation, ornt_transform
 
     from lats.nodes.autofix import _tongue_n4, autofix
+    from lats.utils.paths import replace_file, replace_text
 
     Path(output_dir).mkdir(parents=True, exist_ok=True)
     li, ii = nib.load(sst_labels), nib.load(sst_image)
@@ -402,7 +404,7 @@ def _autofix(sst_labels, sst_image, output_dir, sl_layers=2, il_layers=3, k=2.0,
         if p.shape[:3] != li.shape[:3]:
             raise ValueError(f"autofix: probabilities {p.shape} and labels {li.shape} differ")
         tongue = (p if p.ndim == 3 else 1 - p[..., 0]).astype(np.float32)   # a 3D file is the tongue probability
-        nib.save(nib.Nifti1Image(tongue, li.affine), str(Path(output_dir) / "sst_seg_tongue_prob.nii.gz"))
+        replace_file(Path(output_dir) / "sst_seg_tongue_prob.nii.gz", lambda tmp: nib.save(nib.Nifti1Image(tongue, li.affine), tmp))
         tp = apply_orientation(tongue, ornt_transform(own, ras))
     dark = apply_orientation(np.asanyarray(ii.dataobj).astype(np.float32), ornt_transform(io_orientation(ii.affine), ras)) \
         if dark_on == "template" else None
@@ -410,9 +412,10 @@ def _autofix(sst_labels, sst_image, output_dir, sl_layers=2, il_layers=3, k=2.0,
     hdr = li.header.copy()
     hdr.set_data_dtype(np.uint8)
     path = Path(output_dir) / "sst_seg_autofix.nii.gz"
-    nib.save(nib.Nifti1Image(apply_orientation(out, ornt_transform(ras, own)).astype(np.uint8), li.affine, hdr), str(path))
+    fixed = nib.Nifti1Image(apply_orientation(out, ornt_transform(ras, own)).astype(np.uint8), li.affine, hdr)
+    replace_file(path, lambda tmp: nib.save(fixed, tmp))
     settings = {"sl_trim_layers": sl_layers, "il_trim_layers": il_layers, "trim_sd": k, "smooth_mm": 2.0, "smooth": "outline only", "sl_cap": "whole dorsum (vertical or genioglossus on top, surface under 60 degrees), again last", "sl_thin_keep": 0.9, "sl_clip": "none underneath vertical, per column", "sl_layer": "even depth under the upward-facing dorsum it covers (under 60 degrees), volume kept", "muscle_smooth_mm": 1.0, "genio_gap_mm": 4.0, "il_order": "none above superior longitudinal in its column or in the top quarter of its coronal slice, again before the last cap", "unhook_k": 1.25, "one_piece": "vertical, superior longitudinal, genioglossus; inferior longitudinal without pieces under 50 mm3; last", "prob_cut": prob_cut, "dark_sd": dark_sd, "dark_on": dark_on, "dark_floor": "pieces centred in the lowest 35% of the tongue's height stay", "side_shave": shave}
-    (Path(output_dir) / "autofix.json").write_text(json.dumps({"settings": settings, "changed": changed}, indent=2) + "\n")
+    replace_text(Path(output_dir) / "autofix.json", json.dumps({"settings": settings, "changed": changed}, indent=2) + "\n")
     return str(path)
 
 

@@ -229,6 +229,11 @@ def test_confidence_cut_drops_only_unsure_tongue(tmp_path, monkeypatch):
         _autofix(str(tmp_path / "l.nii.gz"), str(tmp_path / "i.nii.gz"), str(d), probs=str(tmp_path / f"{p}.nii.gz"), prob_cut=0.99)
         runs.append(np.asanyarray(nib.load(d / "sst_seg_autofix.nii.gz").dataobj))
     assert (runs[0] == runs[1]).all(), "the saved tongue probability gives the same labels as the probability maps"
+    names = ("sst_seg_autofix.nii.gz", "sst_seg_tongue_prob.nii.gz", "autofix.json")
+    for n in names:
+        (tmp_path / n).hardlink_to(d / n)
+    _autofix(str(tmp_path / "l.nii.gz"), str(tmp_path / "i.nii.gz"), str(d), probs=str(tmp_path / "p3.nii.gz"), prob_cut=0.5)
+    assert not any((tmp_path / n).samefile(d / n) for n in names), "a rerun puts new files in the place of the old ones"
 
 
 def test_genioglossus_rules_remove_it_from_the_side_and_top_only():

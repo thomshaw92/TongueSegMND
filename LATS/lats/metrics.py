@@ -17,7 +17,7 @@ from scipy import ndimage as ndi
 from .utils.geometry import ants_affine_ras
 from .utils.labels import TONGUE_LABELS
 from .utils.paths import (flags_path, intermediate_dir, jacobian_dir, labels_dir, manifest_path, qa_applied_path, reg_dir,
-                          sst_dir, stats_dir, work_zip)
+                          replace_file, sst_dir, stats_dir, work_zip)
 
 FIELDS = (["timepoint", "head_scale", "head_rotation_deg", "head_shift_mm", "tongue_scale", "tongue_rotation_deg",
            "tongue_tilt_up_deg", "tongue_tilt_right_deg", "tongue_turn_left_deg", "tongue_shift_mm",
@@ -138,11 +138,15 @@ def session_metrics(out: Path) -> list[dict]:
 
 
 def write_session_metrics(out: Path) -> Path:
-    path = stats_dir(Path(out)) / "sessions.csv"
+    path, rows = stats_dir(Path(out)) / "sessions.csv", session_metrics(out)   # measured first: the table is whole or not there
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=FIELDS)
-        w.writeheader()
-        for r in session_metrics(out):
-            w.writerow({k: ("" if r.get(k) is None else round(r[k], 4) if isinstance(r[k], float) else r[k]) for k in FIELDS})
+
+    def write(tmp):
+        with open(tmp, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=FIELDS)
+            w.writeheader()
+            for r in rows:
+                w.writerow({k: ("" if r.get(k) is None else round(r[k], 4) if isinstance(r[k], float) else r[k]) for k in FIELDS})
+
+    replace_file(path, write)
     return path

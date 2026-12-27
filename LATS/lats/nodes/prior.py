@@ -7,7 +7,7 @@ from nipype.interfaces.utility import Function
 from nipype.pipeline import engine as pe
 
 from ..config import LatsConfig
-from ..utils.paths import pre_qa_dir, replace_file, sst_dir
+from ..utils.paths import pre_qa_dir, replace_file, replace_text, sst_dir
 
 
 def atlas_ids(atlas_dir) -> list[str]:
@@ -45,9 +45,9 @@ def rename_turned(out: Path) -> None:
                 if not (keep / path.name).is_file():
                     keep.mkdir(exist_ok=True)
                     replace_file(keep / path.name, lambda tmp: shutil.copyfile(path, tmp))
-                nib.save(nib.Nifti1Image(data, seg.affine), str(path))
-    report.write_text(json.dumps({**info, "network_turned_degrees": None if np.isnan(apart) else round(apart, 1),
-                                  "muscles_from_atlases": turned}, indent=2) + "\n")
+                replace_file(path, lambda tmp: nib.save(nib.Nifti1Image(data, seg.affine), tmp))
+    replace_text(report, json.dumps({**info, "network_turned_degrees": None if np.isnan(apart) else round(apart, 1),
+                                     "muscles_from_atlases": turned}, indent=2) + "\n")
 
 
 def _atlas_step(sst: str, dl_seg: str, net_seg: str, dl_probs: str, atlas_dir: str, output_dir: str,
