@@ -9,13 +9,13 @@ import nibabel as nib
 import numpy as np
 
 from .config import LatsConfig
-from .nodes.autofix import GENIO, INFLONG, SUPLONG
+from .nodes.autofix import GENIO, INFLONG, SUPLONG, dark_share
 from .utils.geometry import ants_affine_ras
-from .utils.paths import flags_path, intermediate_dir, pre_qa_dir, qc_dir, reg_dir, sst_dir, stats_dir
+from .utils.paths import flags_path, intermediate_dir, pre_qa_dir, qc_dir, reg_dir, replace_text, sst_dir, stats_dir
 
-LIMITS = {"cap_coverage_pct": 90.0, "il_side_ratio": 0.5, "gg_offset_mm": 3.0,
+LIMITS = {"cap_coverage_pct": 90.0, "il_side_ratio": 0.5, "il_height_mm": 5.0, "gg_offset_mm": 3.0,
           "unpaired_pct": 3.0, "tongue_change_pct": 10.0, "seg_jac_pct_diff": 5.0,
-          "tongue_in_scan": 0.99}
+          "tongue_in_scan": 0.99, "dark_tongue_pct": 5.0}
 
 
 def template_labels(config: LatsConfig) -> Path | None:
@@ -27,7 +27,8 @@ def template_labels(config: LatsConfig) -> Path | None:
 
 
 def shape(lab, affine, plane=None):
-    """Superior longitudinal cover of the dorsum, inferior longitudinal side ratio, genioglossus offset (RAS order)."""
+    """Superior longitudinal cover of the dorsum, inferior longitudinal side ratio and how much higher its right side lies
+    (median over the coronal slices both share), genioglossus offset (RAS order)."""
     fg = lab > 0
     cols = fg.any(2)
     top = lab.shape[2] - 1 - np.argmax(fg[:, :, ::-1], axis=2)
@@ -36,8 +37,11 @@ def shape(lab, affine, plane=None):
     point, normal = (np.array(plane["point_mm"]), np.array(plane["normal"])) if plane else (world(fg).mean(0), np.array([1.0, 0, 0]))
     side = (world(lab == INFLONG) - point) @ normal
     left, right = int((side <= 0).sum()), int((side > 0).sum())
+    y, z = np.nonzero(lab == INFLONG)[1], world(lab == INFLONG)[:, 2]
+    up = [z[(y == k) & (side > 0)].mean() - z[(y == k) & (side <= 0)].mean() for k in np.intersect1d(y[side > 0], y[side <= 0])]
     gg = (world(lab == GENIO) - point) @ normal
     return {"cap_coverage_pct": round(cap, 1), "il_side_ratio": round(min(left, right) / max(left, right, 1), 3),
+            "il_height_mm": round(float(np.median(up)), 2) if up else None,
             "gg_offset_mm": round(float(gg.mean()), 2) if plane and gg.size else None}
 
 
@@ -78,7 +82,7 @@ def write_flags(config: LatsConfig) -> dict:
         p = json.loads(prior.read_text())
         values["atlases_kept"] = p.get("atlases_kept")
         flags += [f for f, key in (("atlas_failed", "atlas_failed"), ("atlas_retried", "atlases_retried"),
-                                   ("atlas_dropped", "atlases_dropped")) if p.get(key)]
+                                   ("atlas_dropped", "atlases_dropped"), ("network_turned", "muscles_from_atlases")) if p.get(key)]
     final, network = sst_dir(out) / "sst_seg_autofix.nii.gz", sst_dir(out) / "network" / "sst_seg_autofix.nii.gz"
     if refined and final.is_file() and network.is_file():
         fin, ref = (np.rint(np.asanyarray(nib.load(str(f)).dataobj)) > 0 for f in (final, network))
@@ -101,9 +105,17 @@ def write_flags(config: LatsConfig) -> dict:
         flags += [f for f, bad in (("crop_edge", values["crop_edge_voxels"] > 0),
                                    ("cap_coverage", values["cap_coverage_pct"] < LIMITS["cap_coverage_pct"]),
                                    ("il_sides", values["il_side_ratio"] < LIMITS["il_side_ratio"]),
+                                   ("il_height", abs(values["il_height_mm"] or 0) > LIMITS["il_height_mm"]),
                                    ("gg_offset", values["gg_offset_mm"] is not None
                                     and abs(values["gg_offset_mm"]) > LIMITS["gg_offset_mm"])) if bad]
         flags += [f"label_missing_{i}" for i in range(1, 5) if not (lab == i).any()]
+        tpl = sst_dir(out) / "T_template0.nii.gz"
+        if tpl.is_file():
+            t = nib.as_closest_canonical(nib.load(str(tpl)))
+            if t.shape[:3] == lab.shape:
+                values["dark_tongue_pct"] = dark_share(lab, np.asanyarray(t.dataobj).astype(np.float32), 2.0)
+                if values["dark_tongue_pct"] > LIMITS["dark_tongue_pct"]:
+                    flags.append("dark_tongue")
         for tp in config.timepoints:
             tag = tp.subject_id
             reg = reg_dir(out) / f"{tag}_0GenericAffine.mat"
@@ -127,5 +139,5 @@ def write_flags(config: LatsConfig) -> dict:
             flags.append(f"seg_jac_tp{tp:02d}")
     result = {"flags": flags, "values": values, "sessions": sessions, "limits": LIMITS}
     qc_dir(out).mkdir(parents=True, exist_ok=True)
-    flags_path(out).write_text(json.dumps(result, indent=2) + "\n")
+    replace_text(flags_path(out), json.dumps(result, indent=2) + "\n")
     return result

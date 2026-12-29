@@ -128,3 +128,31 @@ def test_refix_reruns_the_template_fixes_without_a_qa_record(tmp_path, monkeypat
     assert settings[3].endswith("sst/sst_seg_tongue_prob.nii.gz"), "without the probability maps, the saved tongue probability"
     assert (out / "details/pre_qa/stats/volumes.csv").is_file() and not (out / "details/qa_applied.json").exists()
     assert (np.asanyarray(nib.load(sd / "sst_seg_autofix.nii.gz").dataobj) == 2).all()
+
+
+def test_refix_may_change_the_dark_cut_and_says_so(tmp_path, monkeypatch, capsys):
+    import json
+
+    import nibabel as nib
+    import numpy as np
+    cfg = _finished_run(tmp_path)
+    out, sd = cfg.output_prefix, cfg.output_prefix / "details/sst"
+    calls = []
+
+    def fake_autofix(labels, image, output_dir, *settings):
+        calls.append(settings)
+        nib.save(nib.Nifti1Image(np.full((4, 4, 4), 2, np.uint8), np.eye(4)), sd / "sst_seg_autofix.nii.gz")
+
+    monkeypatch.setattr("lats.nodes.autofix._autofix", fake_autofix)
+    nib.save(nib.Nifti1Image(np.ones((4, 4, 4), np.uint8), np.eye(4)), sd / "sst_seg_autofix.nii.gz")
+    run = json.loads((out / "details/lats_run.json").read_text())
+    (out / "details/lats_run.json").write_text(json.dumps({**run, "dark_sd": 3.0, "dark_on": "n4"}))
+    refix = dataclasses.replace(cfg, qa_labels=sd / "sst_seg_autofix.nii.gz", dark_sd=2.0, dark_on="template")
+    prepare_reapply(refix, refix=True)
+    assert calls and calls[0][-3:] == (2.0, cfg.side_shave, "template")
+    assert "from --dark-sd 3.0 --dark-on n4 to --dark-sd 2.0 --dark-on template" in capsys.readouterr().err
+    (sd / "autofix.json").write_text(json.dumps({"settings": {"dark_sd": 2.0, "dark_on": "template"}}))
+    prepare_reapply(refix, refix=True)
+    assert "dark cut" not in capsys.readouterr().err
+    prepare_reapply(dataclasses.replace(refix, dark_sd=3.0, dark_on="n4"), refix=True)
+    assert "from --dark-sd 2.0 --dark-on template to --dark-sd 3.0 --dark-on n4" in capsys.readouterr().err

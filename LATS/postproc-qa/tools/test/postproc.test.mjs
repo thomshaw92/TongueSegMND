@@ -28,13 +28,13 @@ const eqInt = (a, golden, name) => {
 };
 
 test('erode6', () => eqInt(P.erode6(u8(lab.data), dims), load('erode6'), 'erode6'));
-test('majorCC (sup-long, and a paired muscle with a speck)', () => {
+test('majorCC (sup-long, and a paired muscle with a small unconnected component)', () => {
   const sl = Uint8Array.from(lab.data.map(v => v === 2 ? 1 : 0));
   eqInt(P.majorCC(sl, dims), load('major_cc'), 'majorCC');
   const pair = Uint8Array.from(load('pair_mask').data), kept = P.majorCC(pair, dims);
   eqInt(kept, load('major_cc_pair'), 'majorCC pair');
   const n = (a) => a.reduce((s, v) => s + (v ? 1 : 0), 0);
-  assert.strictEqual(n(kept), 6 * 7 * 6 + 5 * 7 * 6, 'both bundles kept, speck dropped');
+  assert.strictEqual(n(kept), 6 * 7 * 6 + 5 * 7 * 6, 'both bundles kept, unconnected component dropped');
 });
 test('largestPiece keeps only the first of two equal pieces, as LATS does', () => {
   const d = [5, 2, 2], two = new Int32Array(20);
@@ -73,7 +73,7 @@ test('followDorsum', () => {
 test('smoothLabels', () => eqInt(P.smoothLabels(L, dims, zooms, 1.0), load('smooth'), 'smooth'));
 test('slLayer', () => eqInt(P.slLayer(L, dims, zooms), load('sl_layer'), 'sl_layer'));
 test('genioGap', () => eqInt(P.genioGap(L, dims, zooms, 4.0), load('genio_gap'), 'genio_gap'));
-test('onePiece', () => eqInt(P.onePiece(Int32Array.from(load('one_piece_label').data), dims), load('one_piece'), 'one_piece'));
+test('onePiece', () => eqInt(P.onePiece(Int32Array.from(load('one_piece_label').data), dims, zooms), load('one_piece'), 'one_piece'));
 test('unhook', () => eqInt(P.unhook(Int32Array.from(load('unhook_label').data), dims, zooms), load('unhook'), 'unhook'));
 test('smoothMuscles', () => eqInt(P.smoothMuscles(L, dims, zooms, 1.0), load('smooth_muscles'), 'smooth_muscles'));
 
@@ -94,6 +94,13 @@ test('darkCut and the confidence cut match the reference', () => {
   eqInt(P.darkCut(Int32Array.from(dl.data), Float64Array.from(load('dark_image').data), dl.dims, 3), load('dark_cut'), 'dark_cut');
   eqInt(P.shaveSide(L, dims), load('shave_side'), 'shave_side');
   eqInt(P.runPipeline(L, img, dims, zooms, CUTS, Float64Array.from(load('tongue_prob').data)), load('pipeline_cuts'), 'pipeline_cuts');
+});
+test('darkShare and the dark cut measured on the template match the reference', () => {
+  const dl = load('dark_label'), share = P.darkShare(Int32Array.from(dl.data), Float64Array.from(load('dark_image').data), dl.dims, 2);
+  assert.ok(Math.abs(share - load('dark_share').data[0]) < 0.011, `darkShare ${share} vs ${load('dark_share').data[0]}`);
+  const tp = Float64Array.from(load('tongue_prob').data), dt = Float32Array.from(load('dark_template').data);
+  eqInt(P.runPipeline(L, img, dims, zooms, { ...CUTS, darkOnTemplate: true }, tp, null, dt), load('pipeline_dark_template'), 'pipeline_dark_template');
+  eqInt(P.runPipeline(L, img, dims, zooms, CUTS, tp, null, dt), load('pipeline_cuts'), 'the template is ignored unless darkOnTemplate');
 });
 test('the move matches the reference, and the pipeline with it', () => {
   const tp = Float64Array.from(load('tongue_prob').data), deg = [3, -4, 2], mm = [1, -2, 1];
@@ -145,11 +152,30 @@ test('shapeChecks: cap coverage, inferior longitudinal sides, genioglossus offse
   assert.strictEqual(c.capPct, 100 * 60 / 64);
   assert.deepStrictEqual([c.ilLeft, c.ilRight, c.ilRatio], [4, 2, 0.5]);
   assert.strictEqual(c.ggOffsetMm, 1);
+  assert.strictEqual(c.ilHeightMm, 0);
+  for (const y of [3, 4]) { L[at(7, y, 2)] = 1; L[at(7, y, 4)] = 3; }
+  assert.strictEqual(P.shapeChecks(L, dims, eye, { point: [4.5, 0, 0], normal: [1, 0, 0] }).ilHeightMm, 2);
+  assert.ok(P.SHAPE_FLAGS.ilHeightMm(-5.1) && !P.SHAPE_FLAGS.ilHeightMm(5) && !P.SHAPE_FLAGS.ilHeightMm(null));
   assert.deepStrictEqual(Object.keys(P.SHAPE_FLAGS).filter(k => P.SHAPE_FLAGS[k](c[k])), []);
   assert.ok(P.SHAPE_FLAGS.ilRatio(0.49) && P.SHAPE_FLAGS.capPct(89.9) && P.SHAPE_FLAGS.ggOffsetMm(-3.1));
 });
 
 const count = (a, v) => a.reduce((n, x) => n + (x === v ? 1 : 0), 0);
+test('outlines: pieces of inferior longitudinal numbered by size, front on the right from the side and at the top from above', () => {
+  const d = [10, 12, 8], a = new Int32Array(960), put = (l, [x0, x1], [y0, y1], [z0, z1]) => {
+    for (let x = x0; x < x1; x++) for (let y = y0; y < y1; y++) for (let z = z0; z < z1; z++) a[(x * 12 + y) * 8 + z] = l;
+  };
+  put(1, [1, 9], [1, 11], [1, 7]); put(3, [1, 3], [8, 10], [2, 4]); put(3, [7, 9], [2, 8], [2, 4]);
+  const [side, front, above] = P.outlines(a, d, [1, 2, 1]);
+  assert.deepStrictEqual([side.view, front.view, above.view], ['side', 'front', 'above']);
+  assert.deepStrictEqual([side.box, side.scale], [[1, 1, 10, 6], [2, 1]]);
+  assert.deepStrictEqual(side.pieces.map(p => p.at), [[5, 5], [9, 5]]);
+  assert.deepStrictEqual(front.pieces.map(p => p.at), [[8, 5], [2, 5]]);
+  assert.deepStrictEqual(above.pieces.map(p => p.at), [[8, 7], [2, 3]]);
+  assert.strictEqual(side.pieces[1].d.match(/M/g).length, 8, 'a 2 by 2 piece has 8 edges');
+  assert.deepStrictEqual(P.outlines(new Int32Array(960), d, [1, 1, 1])[0].pieces, []);
+});
+
 test('thin and clip relabel removed superior longitudinal as another muscle', () => {
   const thin = P.thinSuplong(L, dims, zooms, 0.88), d = P.edt(Uint8Array.from(L, v => v > 0 ? 1 : 0), dims, zooms);
   const sl = []; L.forEach((v, i) => { if (v === 2) sl.push(d[i]); }); sl.sort((a, b) => a - b);
@@ -158,7 +184,7 @@ test('thin and clip relabel removed superior longitudinal as another muscle', ()
   const clip = P.suplongInferiorClip(L, dims), [, ny, nz] = dims;
   let zmin = nz; L.forEach((v, i) => { if (v === 1) zmin = Math.min(zmin, i % nz); });
   assert.strictEqual(clip.filter((v, i) => v === 2 && i % nz < zmin).length, 0, 'no superior longitudinal below the lowest vertical');
-  assert.strictEqual(count(clip, 0), count(L, 0) + 8, 'only the detached 8-voxel speck is removed');
+  assert.strictEqual(count(clip, 0), count(L, 0) + 8, 'only the unconnected component of 8 voxels is removed');
 });
 
 test('clean keeps a small (atrophied) inferior longitudinal side', () => {
@@ -171,21 +197,21 @@ test('clean keeps a small (atrophied) inferior longitudinal side', () => {
   assert.ok(small > 0, 'thin side kept');
 });
 
-test('clean keeps a 2-voxel-thick genioglossus side and drops specks', () => {
+test('clean keeps a 2-voxel-thick genioglossus side and drops unconnected components', () => {
   const dims = [24, 14, 12], [nx, ny, nz] = dims, V = new Int32Array(nx * ny * nz), at = (x, y, z) => (x * ny + y) * nz + z;
   const box = (x0, x1, y0, y1, z0, z1, v) => { for (let x = x0; x < x1; x++) for (let y = y0; y < y1; y++) for (let z = z0; z < z1; z++) V[at(x, y, z)] = v; };
   box(1, 23, 1, 13, 1, 11, 1);
   box(3, 9, 3, 10, 3, 9, 4);        // healthy genioglossus side, 252 voxels
   box(16, 18, 3, 10, 3, 9, 4);      // atrophied side, 2 voxels thick, 84 voxels (a third)
-  box(12, 14, 2, 3, 9, 10, 4);      // genioglossus speck, 2 voxels
-  box(12, 13, 11, 12, 2, 7, 3);     // inferior longitudinal speck, 5 voxels
+  box(12, 14, 2, 3, 9, 10, 4);      // unconnected component of genioglossus, 2 voxels
+  box(12, 13, 11, 12, 2, 7, 3);     // unconnected component of inferior longitudinal, 5 voxels
   const out = P.cleanLabels(V, dims, [1, 1, 1]), n = (v) => out.filter((w) => w === v).length;
-  assert.strictEqual(n(4), 252 + 84, 'both genioglossus sides kept whole, speck dropped');
-  assert.strictEqual(n(3), 0, 'inferior longitudinal speck dropped');
+  assert.strictEqual(n(4), 252 + 84, 'both genioglossus sides kept whole, unconnected component dropped');
+  assert.strictEqual(n(3), 0, 'unconnected component of inferior longitudinal dropped');
   assert.strictEqual(out.filter((w) => w > 0).length, V.filter((w) => w > 0).length, 'no tissue lost');
 });
 
-test('clean removes a blob outside the tongue and gives an inner speck to its neighbour', () => {
+test('clean removes a blob outside the tongue and gives an unconnected component inside it to its neighbour', () => {
   const dims = [16, 16, 16], [, ny, nz] = dims, V = new Int32Array(16 ** 3), at = (x, y, z) => (x * ny + y) * nz + z;
   for (let x = 2; x < 14; x++) for (let y = 2; y < 14; y++) for (let z = 2; z < 10; z++) V[at(x, y, z)] = x < 7 ? 4 : 1;
   for (let x = 9; x < 11; x++) for (let y = 7; y < 9; y++) for (let z = 10; z < 13; z++) V[at(x, y, z)] = 4;

@@ -11,7 +11,7 @@ import scipy.io as sio
 from scipy import ndimage as ndi
 
 from lats.arrange import arrange
-from lats.metrics import image_quality, position_flags, session_metrics
+from lats.metrics import image_quality, position_flags, session_metrics, write_session_metrics
 
 
 def _mat(path, linear, shift):
@@ -87,6 +87,16 @@ def test_registrations_are_measured_against_the_mean(tmp_path):
 def rot_z(deg):
     t = np.radians(deg)
     return np.array([[np.cos(t), -np.sin(t), 0], [np.sin(t), np.cos(t), 0], [0, 0, 1]])
+
+
+def test_a_failed_measurement_leaves_no_session_table(tmp_path, monkeypatch):
+    def fail(out):
+        raise OSError("an image could not be read")
+
+    monkeypatch.setattr("lats.metrics.session_metrics", fail)
+    with pytest.raises(OSError):
+        write_session_metrics(tmp_path)
+    assert not (tmp_path / "details/stats/sessions.csv").exists(), "arrange would take a table with no rows as measured"
 
 
 def test_arrange_writes_the_session_metrics_once(tmp_path):

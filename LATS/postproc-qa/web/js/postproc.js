@@ -21,10 +21,10 @@ export function erode6(m, dims) {
   return out;
 }
 
-export function majorCC(mask, dims, frac = 0.25, minSize = 0, one = false) {
+// The connected pieces of a mask, as voxel lists, in the order their first voxels come.
+function components(mask, dims) {
   const [nx, ny, nz] = dims, sx = ny * nz, sy = nz, N = mask.length;
   const seen = new Uint8Array(N), q = new Int32Array(N), comps = [];
-  let big = 0;
   for (let start = 0; start < N; start++) {
     if (!mask[start] || seen[start]) continue;
     let head = 0, tail = 0; q[tail++] = start; seen[start] = 1;
@@ -38,9 +38,13 @@ export function majorCC(mask, dims, frac = 0.25, minSize = 0, one = false) {
       for (const k of nb) if (mask[k] && !seen[k]) { seen[k] = 1; q[tail++] = k; }
     }
     comps.push(q.slice(0, tail));
-    big = Math.max(big, tail);
   }
-  const out = new Uint8Array(N), keep = Math.max(frac * big, minSize);
+  return comps;
+}
+
+export function majorCC(mask, dims, frac = 0.25, minSize = 0, one = false) {
+  const comps = components(mask, dims), big = comps.reduce((b, c) => Math.max(b, c.length), 0);
+  const out = new Uint8Array(mask.length), keep = Math.max(frac * big, minSize);
   for (const c of comps) if (c.length >= keep) { for (const i of c) out[i] = 1; if (one) break; }
   return out;
 }
@@ -409,15 +413,17 @@ export function orderInflong(labels, dims) {
   return fillNearest(out, holes, dims, INFLONG);
 }
 
-// Vertical, superior longitudinal and genioglossus keep their largest piece; the rest joins the muscles around it.
-export function onePiece(labels, dims) {
+// Vertical, superior longitudinal and genioglossus keep their largest piece, inferior longitudinal its pieces of
+// 50 mm3 or more; the rest joins the muscles around it.
+export function onePiece(labels, dims, zooms) {
   const keep = Int32Array.from(labels), holes = new Uint8Array(labels.length);
+  const ilMin = Math.ceil(50 / (zooms[0] * zooms[1] * zooms[2]));
   let any = false;
-  for (const k of [VERTICAL, SUPLONG, GENIO]) {
+  for (const k of LABELS) {
     const m = Uint8Array.from(labels, v => (v === k ? 1 : 0));
-    if (!m.some(v => v)) continue;
-    const big = majorCC(m, dims, 1.0, 0, true);
-    for (let i = 0; i < m.length; i++) if (m[i] && !big[i]) { keep[i] = 0; holes[i] = 1; any = true; }
+    const stay = k === INFLONG ? majorCC(m, dims, 0, ilMin) : majorCC(m, dims, 1.0, 0, true);
+    if (!stay.some(v => v)) continue;
+    for (let i = 0; i < m.length; i++) if (m[i] && !stay[i]) { keep[i] = 0; holes[i] = 1; any = true; }
   }
   return any ? fillNearest(keep, holes, dims) : Int32Array.from(labels);
 }
@@ -437,12 +443,28 @@ function dilate6(m, dims) {
   return out;
 }
 
-// Removes thick dark tongue that joins the outside.
-export function darkCut(labels, image, dims, k = 3) {
-  const fg = Uint8Array.from(labels, v => (v > 0 ? 1 : 0)), [lo] = muscleBand(image, fg, dims, 1, k);
+// Removes thick dark tongue that joins the outside, except pieces centred in the lowest floor of the tongue's height: the
+// base of genioglossus is darker than the rest.
+export function darkCut(labels, image, dims, k = 3, floor = 0.35) {
+  const nz = dims[2], fg = Uint8Array.from(labels, v => (v > 0 ? 1 : 0)), [lo] = muscleBand(image, fg, dims, 1, k);
   const dark = dilate6(dilate6(erode6(erode6(Uint8Array.from(fg, (f, i) => (f && image[i] < lo ? 1 : 0)), dims), dims), dims), dims);
   const seen = reach(Uint8Array.from(fg, f => 1 - f), Uint8Array.from(fg, (f, i) => (!f || dark[i] ? 1 : 0)), dims);
-  return Int32Array.from(labels, (v, i) => (dark[i] && seen[i] ? 0 : v));
+  const out = Int32Array.from(labels), left = Uint8Array.from(dark, (d, i) => (d && seen[i] ? 1 : 0));
+  let lowest = nz, highest = 0;
+  fg.forEach((f, i) => { if (f) { lowest = Math.min(lowest, i % nz); highest = Math.max(highest, i % nz); } });
+  for (let s = 0; s < left.length; s++) if (left[s]) {
+    const piece = reach(new Uint8Array(left.length).fill(1, s, s + 1), left, dims), at = [];
+    piece.forEach((p, i) => { if (p) { at.push(i); left[i] = 0; } });
+    if (at.reduce((sum, i) => sum + i % nz, 0) / at.length >= lowest + floor * (highest - lowest)) for (const i of at) out[i] = 0;
+  }
+  return out;
+}
+
+export function darkShare(labels, image, dims, k = 2) {
+  const cut = darkCut(labels, image, dims, k);
+  let fg = 0, gone = 0;
+  for (let i = 0; i < labels.length; i++) if (labels[i] > 0) { fg++; if (!cut[i]) gone++; }
+  return Math.round(10000 * gone / Math.max(fg, 1)) / 100;
 }
 
 // Voxels of allowed 6-connected to seed (seed inside allowed).
@@ -552,7 +574,7 @@ export function moveVolumes(arrays, dims, zooms, R, t, c) {
   return outs;
 }
 
-export function runPipeline(labels, image, dims, zooms, steps, tongueProb = null, mirror = null) {
+export function runPipeline(labels, image, dims, zooms, steps, tongueProb = null, mirror = null, darkImage = null) {
   const mm = [steps.mvX || 0, steps.mvY || 0, steps.mvZ || 0], deg = [steps.mvPitch || 0, steps.mvYaw || 0, steps.mvRoll || 0];
   if ([...mm, ...deg].some(v => v) && labels.some(v => v > 0)) {
     [labels, tongueProb] = moveVolumes([labels, tongueProb], dims, zooms, moveRotation(deg), mm, tongueCentre(labels, dims, zooms));
@@ -566,10 +588,11 @@ export function runPipeline(labels, image, dims, zooms, steps, tongueProb = null
   if (steps.followDorsum) out = followDorsum(pre, out, dims);
   if (steps.ilTrim) out = surfaceTrim(out, image, dims, ...muscleBand(image, out, dims, INFLONG, k), steps.ilTrim, [INFLONG]);
   if (steps.order) out = orderInflong(out, dims);
-  if (steps.darkSd) out = darkCut(out, image, dims, steps.darkSd);
+  if (steps.darkSd) out = darkCut(out, steps.darkOnTemplate && darkImage ? darkImage : image, dims, steps.darkSd);
   if (steps.probCut && tongueProb) {
-    const unsure = Uint8Array.from(out, (v, k) => (v > 0 && tongueProb[k] < steps.probCut ? 1 : 0));
-    out = fillNearest(Int32Array.from(out, (v, k) => (unsure[k] ? 0 : v)), unsure, dims, -1, true);
+    const some = Int32Array.from(out, (v, k) => (tongueProb[k] > 0 ? v : 0));
+    const unsure = Uint8Array.from(some, (v, k) => (v > 0 && tongueProb[k] < steps.probCut ? 1 : 0));
+    out = fillNearest(some.map((v, k) => (unsure[k] ? 0 : v)), unsure, dims, -1, true);
     if (steps.slCap) out = slCap(out, dims, zooms);
   }
   if (steps.smooth) out = smoothLabels(out, dims, zooms, steps.sigma ?? 2);
@@ -585,7 +608,7 @@ export function runPipeline(labels, image, dims, zooms, steps, tongueProb = null
   if (steps.unhook) out = unhook(out, dims, zooms);
   if (steps.inferiorClip) out = suplongInferiorClip(out, dims);
   if (steps.slCap) out = slCap(out, dims, zooms);   // last, so the finished labels cover the dorsum
-  if (steps.onePiece) out = onePiece(out, dims);
+  if (steps.onePiece) out = onePiece(out, dims, zooms);
   return out;
 }
 
@@ -699,15 +722,45 @@ export function shapeChecks(labels, dims, affine, plane = null) {
   }
   const { point: p, normal: m } = plane;
   let left = 0, right = 0, gg = 0, ng = 0;
+  const rows = Array.from({ length: ny }, () => [0, 0, 0, 0]);   // per coronal slice: summed height and voxels, left then right
   forEachVoxel(labels, dims, v => v === INFLONG || v === GENIO, (i, j, k, v) => {
     const w = world(affine, i, j, k), d = (w[0] - p[0]) * m[0] + (w[1] - p[1]) * m[1] + (w[2] - p[2]) * m[2];
-    if (v === INFLONG) { if (d > 0) right++; else left++; } else { gg += d; ng++; }
+    if (v === INFLONG) { const s = d > 0 ? 2 : 0; rows[j][s] += w[2]; rows[j][s + 1]++; if (d > 0) right++; else left++; } else { gg += d; ng++; }
   });
+  const up = rows.filter(r => r[1] && r[3]).map(r => r[2] / r[3] - r[0] / r[1]).sort((a, b) => a - b), h = up.length >> 1;
   return { capPct: cols ? 100 * capCols / cols : 0, ilLeft: left, ilRight: right,
-    ilRatio: Math.min(left, right) / Math.max(left, right, 1), ggOffsetMm: ggRef && ng ? gg / ng : null };
+    ilRatio: Math.min(left, right) / Math.max(left, right, 1),
+    ilHeightMm: up.length ? (up.length % 2 ? up[h] : (up[h - 1] + up[h]) / 2) : null, ggOffsetMm: ggRef && ng ? gg / ng : null };
 }
 
-export const SHAPE_FLAGS = { capPct: (v) => v < 90, ilRatio: (v) => v < 0.5, ggOffsetMm: (v) => v !== null && Math.abs(v) > 3 };
+export const SHAPE_FLAGS = { capPct: (v) => v < 90, ilRatio: (v) => v < 0.5, ilHeightMm: (v) => Math.abs(v) > 5,
+  ggOffsetMm: (v) => v !== null && Math.abs(v) > 3 };
+
+// The tongue and the pieces of inferior longitudinal, largest first, seen from the side (front on the right), the front and
+// above (front at the top), as SVG paths in voxels; labels in RAS order. scale: mm per voxel; box: the tongue's; at: a
+// piece's middle.
+export function outlines(labels, dims, zooms) {
+  const [, ny, nz] = dims, tongue = [];
+  labels.forEach((v, i) => { if (v > 0) tongue.push(i); });
+  const parts = components(Uint8Array.from(labels, v => (v === INFLONG ? 1 : 0)), dims).sort((a, b) => b.length - a.length);
+  return [['side', 1, 2], ['front', 0, 2], ['above', 0, 1]].map(([view, h, v]) => {
+    // The view's cells: column, and row from the top.
+    const flat = (list) => [...new Set(Array.from(list, i => {
+      const c = [Math.floor(i / (ny * nz)), Math.floor(i / nz) % ny, i % nz];
+      return c[h] * dims[v] + dims[v] - 1 - c[v];
+    }))].map(k => [Math.floor(k / dims[v]), k % dims[v]]);
+    const edge = (cells) => {
+      const has = new Set(cells.map(String));
+      return cells.flatMap(([a, r]) => [[a - 1, r, `M${a} ${r}v1`], [a + 1, r, `M${a + 1} ${r}v1`], [a, r - 1, `M${a} ${r}h1`], [a, r + 1, `M${a} ${r + 1}h1`]]
+        .filter(([x, y]) => !has.has(`${x},${y}`)).map(e => e[2])).join('');
+    };
+    const range = (cells, k) => cells.reduce(([lo, hi], c) => [Math.min(lo, c[k]), Math.max(hi, c[k] + 1)], [Infinity, -Infinity]);
+    const all = flat(tongue), [x0, x1] = range(all, 0), [y0, y1] = range(all, 1);
+    return { view, scale: [zooms[h], zooms[v]], box: all.length ? [x0, y0, x1 - x0, y1 - y0] : [0, 0, 1, 1],
+      tongue: all.map(([a, r]) => `M${a} ${r}h1v1h-1z`).join(''),
+      pieces: parts.map(flat).map(c => ({ d: edge(c), at: [0, 1].map(k => c.reduce((t, q) => t + q[k] + 0.5, 0) / c.length) })) };
+  });
+}
 
 // Processing assumes RAS voxel order; rasOrder finds the voxel axis nearest each world axis, toRas/fromRas copy in and out.
 export function rasOrder(dims, zooms, affine) {

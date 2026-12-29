@@ -15,7 +15,7 @@ from nipype.pipeline import engine as pe
 
 from .config import LatsConfig
 from .utils.paths import (intermediate_dir, jacobian_dir, labels_dir, lateral_labels_dir, manifest_path, nipype_base_dir,
-                          pre_qa_dir, qa_applied_path, qc_dir, reg_dir, shape_dir, sst_dir, stats_dir)
+                          pre_qa_dir, qa_applied_path, qc_dir, reg_dir, replace_file, replace_text, shape_dir, sst_dir, stats_dir)
 
 DERIVED = (stats_dir, labels_dir, lateral_labels_dir, jacobian_dir, shape_dir, qc_dir,
            lambda out: sst_dir(out) / "midline.json", lambda out: sst_dir(out) / "sst_seg_lateralised.nii.gz",
@@ -59,15 +59,20 @@ def qa_hashes(config: LatsConfig) -> dict:
 
 
 def refix_template(config: LatsConfig) -> None:
-    """Runs the template's automatic fixes again with this LATS, from the run's unfixed template labels."""
+    """Runs the template's automatic fixes again with this LATS, from the run's unfixed template labels; where the network
+    had the muscles turned round, those come again from the atlas votes."""
     from .nodes.autofix import _autofix
+    from .nodes.prior import rename_turned
     sd = sst_dir(config.output_prefix)
+    if config.prior_refine:
+        rename_turned(config.output_prefix)
     labels, probs = (("sst_seg_refined.nii.gz", "sst_seg_atlas_probs.nii.gz") if config.prior_refine
                      else ("sst_seg.nii.gz", "sst_seg_probs.nii.gz"))
     if not (sd / probs).is_file():
         probs = "sst_seg_tongue_prob.nii.gz"   # what the first run's fixes derived from the probabilities
     _autofix(str(sd / labels), str(sd / "T_template0.nii.gz"), str(sd), config.sl_trim_layers, config.il_trim_layers,
-             config.trim_sd, str(sd / probs) if config.prob_cut else "", config.prob_cut, config.dark_sd, config.side_shave)
+             config.trim_sd, str(sd / probs) if config.prob_cut else "", config.prob_cut, config.dark_sd, config.side_shave,
+             config.dark_on)
 
 
 def check_qa_record(config: LatsConfig, template: Path) -> None:
@@ -105,7 +110,7 @@ def prepare_reapply(config: LatsConfig, refix: bool = False) -> dict:
         raise FileNotFoundError(f"--qa-labels needs the run's {run.name} in -o")
     rec = json.loads(run.read_text())
     keys = ("reg_transform", "autofix", "shape") + (("prior_refine", "sl_trim_layers", "il_trim_layers", "trim_sd",
-                                                     "prob_cut", "dark_sd", "side_shave") if refix else ())
+                                                     "prob_cut", "side_shave") if refix else ())
     differ = [f"{k} {rec[k]} vs {getattr(config, k)}" for k in keys if k in rec and rec[k] != getattr(config, k)]
     if differ:
         raise ValueError("re-apply with the original run's settings; these differ: " + ", ".join(differ))
@@ -114,6 +119,11 @@ def prepare_reapply(config: LatsConfig, refix: bool = False) -> dict:
     if before != now:
         raise ValueError(f"the sessions differ from the original run: {before} vs {now}")
     if refix:
+        made = sst_dir(out) / "autofix.json"
+        s = json.loads(made.read_text())["settings"] if made.is_file() else {}
+        was, now = (s.get("dark_sd", 3.0), s.get("dark_on", "n4")), (config.dark_sd, config.dark_on)
+        if was != now:
+            print("note: the dark cut changes from --dark-sd %s --dark-on %s to --dark-sd %s --dark-on %s" % (*was, *now), file=sys.stderr)
         refix_template(config)
     from .arrange import clear
     clear(out)
@@ -145,8 +155,8 @@ def write_applied(config: LatsConfig, read: dict) -> None:
     if failed:
         raise ValueError(f"{', '.join(failed)} could not be recomputed (error above), so the run is not marked as "
                          "re-applied; fix the cause, then run --qa-labels again")
-    shutil.copyfile(config.qa_labels, sst_dir(out) / "qa_labels.nii.gz")
-    qa_applied_path(out).write_text(json.dumps({
+    replace_file(sst_dir(out) / "qa_labels.nii.gz", lambda tmp: shutil.copyfile(config.qa_labels, tmp))
+    replace_text(qa_applied_path(out), json.dumps({
         "qa_labels": str(config.qa_labels), **hashes, "midline_from": qa_midline(config) or None,
     }, indent=2) + "\n")
 

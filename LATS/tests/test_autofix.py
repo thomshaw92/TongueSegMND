@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 
 from lats.config import LatsConfig, Timepoint
-from lats.flags import template_labels, write_flags
-from lats.nodes.autofix import INFLONG, VERTICAL, _autofix, _fix_session, autofix, clip_suplong, dark_cut, drop_pieces, genio_rules, shave_side, largest_piece, order_inflong, sl_cap, sl_layer, smooth, smooth_muscles, genio_gap, unhook, one_piece, GENIO, SUPLONG
+from lats.flags import shape, template_labels, write_flags
+from lats.nodes.autofix import INFLONG, VERTICAL, _autofix, _fix_session, autofix, clip_suplong, dark_cut, dark_share, drop_pieces, genio_rules, shave_side, largest_piece, order_inflong, sl_cap, sl_layer, smooth, smooth_muscles, genio_gap, unhook, one_piece, GENIO, SUPLONG
 
 
 def tongue():
@@ -27,7 +27,7 @@ def test_pieces_go_to_what_surrounds_them():
     lab[15, 15, 10] = 4
     out = drop_pieces(lab, (1, 1, 1))
     assert not out[11:13, 9:11, 16:19].any(), "blob outside the tongue removed"
-    assert out[15, 15, 10] == 1, "speck inside the tongue joins its neighbour"
+    assert out[15, 15, 10] == 1, "an unconnected component inside the tongue joins its neighbour"
     thin = tongue()
     thin[16:19, 6:14, 5:9] = 1
     thin[17:19, 6:14, 5:9] = 3
@@ -122,6 +122,10 @@ def test_flags(tmp_path):
     assert r["flags"] == ["il_sides", "seg_jac_tp00", "tongue_change_tp01"]
     assert (r["values"]["atlas_removed_cm3"], r["values"]["atlas_added_cm3"], r["values"]["atlases_kept"]) == (0.38, 0.06, 23)
     assert r["values"]["cap_coverage_pct"] == 100.0 and r["values"]["crop_edge_voxels"] == 0
+    low = np.zeros((20, 20, 20), int)
+    low[2:18, 2:18, 2:18] = 1
+    low[3:5, 4:12, 3:5], low[14:16, 4:12, 9:11] = 3, 3
+    assert shape(low, np.eye(4))["il_height_mm"] == 6.0
     assert json.loads((cfg.output_prefix / "details/qc/flags.json").read_text())["flags"] == r["flags"]
     qa = LatsConfig(output_prefix=cfg.output_prefix, timepoints=cfg.timepoints, prior_refine=True, qa_labels=sst / "sst_seg_autofix.nii.gz")
     (cfg.output_prefix / "details/pre_qa").mkdir()
@@ -181,7 +185,7 @@ def test_session_fix_keeps_left_right_and_muscles_consistent(tmp_path):
     m, s = (np.asanyarray(nib.load(p).dataobj).astype(int) for p in (main, side))
     assert main.endswith("labels/tp01.nii.gz") and side.endswith("lateral/tp01.nii.gz")
     assert (m == s % 100).all(), "muscle labels follow the left-right labels"
-    assert faces(s) < faces(lat) and ((s > 0) == (lat > 0)).all(), "specks join their neighbours; the outline is not smoothed"
+    assert faces(s) < faces(lat) and ((s > 0) == (lat > 0)).all(), "unconnected components join their neighbours; the outline is not smoothed"
 
 
 def test_no_inferior_longitudinal_above_superior_longitudinal():
@@ -225,6 +229,11 @@ def test_confidence_cut_drops_only_unsure_tongue(tmp_path, monkeypatch):
         _autofix(str(tmp_path / "l.nii.gz"), str(tmp_path / "i.nii.gz"), str(d), probs=str(tmp_path / f"{p}.nii.gz"), prob_cut=0.99)
         runs.append(np.asanyarray(nib.load(d / "sst_seg_autofix.nii.gz").dataobj))
     assert (runs[0] == runs[1]).all(), "the saved tongue probability gives the same labels as the probability maps"
+    names = ("sst_seg_autofix.nii.gz", "sst_seg_tongue_prob.nii.gz", "autofix.json")
+    for n in names:
+        (tmp_path / n).hardlink_to(d / n)
+    _autofix(str(tmp_path / "l.nii.gz"), str(tmp_path / "i.nii.gz"), str(d), probs=str(tmp_path / "p3.nii.gz"), prob_cut=0.5)
+    assert not any((tmp_path / n).samefile(d / n) for n in names), "a rerun puts new files in the place of the old ones"
 
 
 def test_genioglossus_rules_remove_it_from_the_side_and_top_only():
@@ -260,6 +269,17 @@ def test_dark_cut_removes_only_thick_dark_tongue_joined_to_the_outside():
     assert (out[21:27, 15:25, 32:37] > 0).mean() < 0.05, "thick dark lump removed (the opening leaves a few corners)"
     assert (out[18:22, 18:22, 18:22] == 1).all(), "enclosed dark spot kept"
     assert (out[lab == 1] == 1).mean() > 0.99, "thin dark surface layer kept"
+
+
+def test_dark_cut_keeps_the_dark_base_of_the_tongue():
+    lab = np.zeros((30, 30, 40), np.int16)
+    lab[5:25, 5:25, 5:35] = 1
+    img = np.where(lab > 0, 100.0, 5.0) + np.random.default_rng(0).normal(0, 3, lab.shape)
+    img[5:25, 5:25, 5:11] = img[5:25, 18:25, 22:32] = 20.0
+    out = dark_cut(lab, img)
+    assert (out[5:25, 5:25, 5:11] == 1).all(), "dark base kept"
+    assert (out[7:23, 20:25, 24:30] == 0).all(), "dark front above it removed"
+    assert not dark_cut(lab, img, floor=0.0)[7:23, 7:23, 5:9].any()
 
 
 def test_side_shave_takes_the_outer_side_of_vertical_and_superior_longitudinal_only():
@@ -298,6 +318,17 @@ def test_empty_muscle_is_flagged(tmp_path):
     lab[lab == 4] = 1
     nib.save(nib.Nifti1Image(lab.astype(np.uint8), np.eye(4)), str(sst / "sst_seg_autofix.nii.gz"))
     assert [f for f in write_flags(cfg)["flags"] if f.startswith("label_missing")] == ["label_missing_4"]
+
+
+def test_tongue_of_probability_zero_goes_after_the_dark_cut():
+    lab = tongue()
+    lab[6:18, 6:18, 16:19] = 2
+    img = np.where(lab > 0, 100.0, 0.0) + np.random.default_rng(0).normal(0, 5, lab.shape)
+    img[7:17, 7:17, 8:16] = 20.0
+    prob = np.zeros(lab.shape)
+    prob[..., :16] = lab[..., :16] > 0
+    out, _ = autofix(lab, img, (1, 1, 1), tongue_prob=prob, prob_cut=0.99)
+    assert not out[..., 16:].any() and out[8:16, 8:16, 8:15].all(), "the dark tongue under it never meets the outside, so it stays"
 
 
 def test_flags_read_the_labels_this_run_made(tmp_path):
@@ -367,12 +398,12 @@ def test_even_layer_fills_vertical_teeth_and_keeps_the_superior_longitudinal_vol
     assert min(depth) == max(depth) == 4, "one even depth under the flat dorsum: no tooth, no hanging patch"
 
 
-def test_muscle_smoothing_keeps_the_outline_and_absorbs_specks():
+def test_muscle_smoothing_keeps_the_outline_and_absorbs_unconnected_components():
     lab = tongue()
-    lab[11, 9, 8] = 1                               # a vertical speck inside genioglossus
+    lab[11, 9, 8] = 1                               # an unconnected component of vertical inside genioglossus
     out = smooth_muscles(lab, (1.0, 1.0, 1.0))
     assert ((out > 0) == (lab > 0)).all(), "the outline stays"
-    assert out[11, 9, 8] == 4 and set(np.unique(out[lab > 0])) == {1, 2, 3, 4}, "the speck goes, every muscle stays"
+    assert out[11, 9, 8] == 4 and set(np.unique(out[lab > 0])) == {1, 2, 3, 4}, "the unconnected component goes, every muscle stays"
 
 
 def test_genioglossus_only_under_vertical():
@@ -399,8 +430,61 @@ def test_vertical_hooking_under_genioglossus_becomes_genioglossus():
 
 def test_each_muscle_ends_in_one_piece():
     lab = tongue()
-    lab[12, 15, 10] = 2                             # a superior longitudinal speck inside vertical
-    lab[6, 16, 12] = 4                              # a genioglossus speck
-    out = one_piece(lab)
-    assert out[12, 15, 10] == 1 and out[6, 16, 12] == 1, "specks join the muscle around them"
+    lab[12, 15, 10] = 2                             # an unconnected component of superior longitudinal inside vertical
+    lab[6, 16, 12] = 4                              # an unconnected component of genioglossus
+    lab[12, 17, 6] = 3                              # an unconnected component of inferior longitudinal; its two sides are 72 mm3 each
+    out = one_piece(lab, (1, 1, 1))
+    assert out[12, 15, 10] == 1 and out[6, 16, 12] == 1 and out[12, 17, 6] == 1, "unconnected components join the muscle around them"
+    assert (out[lab == 3] == 3).sum() == 144, "both sides of inferior longitudinal stay"
     assert ((out > 0) == (lab > 0)).all() and (out[lab == 2] == 2).sum() == (lab == 2).sum() - 1
+
+
+def dark_front(lab, img, value):
+    """img with the front of the tongue (y 14 to 19 of tongue()) set to value."""
+    out = img.copy()
+    out[(lab > 0) & (np.indices(lab.shape)[1] >= 14)] = value
+    return out
+
+
+def test_dark_cut_on_the_template_equals_the_qa_app_reference():
+    """With the dark cut measured on a second image, LATS autofix, its dark share and the QA app's twin agree."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "postproc-qa" / "reference"))
+    import postproc_ref as R
+    steps = {"sl_cap": True, "thin": True, "keep_frac": 0.9, "inferior_clip": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
+             "order": True, "dark_sd": 2.0, "dark_on_template": True, "prob_cut": 0.99, "smooth": True, "sigma": 2.0, "genio": True,
+             "shave": True, "clean": True, "sl_layer": True, "muscle_smooth": True, "muscle_sigma": 1.0, "genio_gap": True, "unhook": True, "one_piece": True}
+    lab, zooms, rng = tongue(), (1.0, 0.8, 1.2), np.random.default_rng(1)
+    img = 0.3 + 0.7 * (lab > 0) + 0.05 * rng.standard_normal(lab.shape)
+    tpl = dark_front(lab, img, 0.35)
+    prob = np.where(lab > 0, 0.999, 0.1)
+    mine, changed = autofix(lab, img, zooms, tongue_prob=prob, prob_cut=0.99, dark_sd=2.0, dark_image=tpl)
+    theirs = R.run_pipeline(lab.astype(np.int32), img, zooms, steps, tongue_prob=prob, dark_image=tpl)
+    assert int((mine != theirs).sum()) == 0
+    assert changed["dark"] > 0 and not (mine[:, 15:, :] > 0).any(), "the dark front is gone"
+    assert dark_share(lab, tpl) == R.dark_share(lab.astype(np.int32), tpl) > 20
+    assert dark_share(lab, img) == 0.0
+
+
+def test_autofix_node_measures_the_dark_cut_on_the_template_only_when_asked(tmp_path, monkeypatch):
+    lab = tongue()
+    img = np.where(lab > 0, 100.0, 0.0)
+    monkeypatch.setattr("lats.nodes.autofix._tongue_n4", lambda path, labels, d: img.astype(np.float32))
+    nib.save(nib.Nifti1Image(lab.astype(np.uint8), np.eye(4)), str(tmp_path / "l.nii.gz"))
+    nib.save(nib.Nifti1Image(dark_front(lab, img, 20.0).astype(np.float32), np.eye(4)), str(tmp_path / "t.nii.gz"))
+    for on, cut in (("n4", False), ("template", True)):
+        _autofix(str(tmp_path / "l.nii.gz"), str(tmp_path / "t.nii.gz"), str(tmp_path), dark_on=on)
+        r = json.loads((tmp_path / "autofix.json").read_text())
+        assert r["settings"]["dark_on"] == on and (r["changed"]["dark"] > 0) is cut
+
+
+def test_dark_tongue_flag(tmp_path):
+    cfg = LatsConfig(output_prefix=tmp_path / "out", timepoints=[Timepoint(index=0, image=tmp_path / "a.nii.gz")])
+    sst = cfg.output_prefix / "details" / "sst"
+    sst.mkdir(parents=True)
+    lab = tongue()
+    nib.save(nib.Nifti1Image(lab.astype(np.uint8), np.eye(4)), str(sst / "sst_seg_autofix.nii.gz"))
+    img = np.where(lab > 0, 100.0, 5.0) + np.random.default_rng(0).normal(0, 3, lab.shape)
+    for tpl, flagged in ((img, False), (dark_front(lab, img, 30.0), True)):
+        nib.save(nib.Nifti1Image(tpl.astype(np.float32), np.eye(4)), str(sst / "T_template0.nii.gz"))
+        r = write_flags(cfg)
+        assert ("dark_tongue" in r["flags"]) is flagged and (r["values"]["dark_tongue_pct"] > 5) is flagged

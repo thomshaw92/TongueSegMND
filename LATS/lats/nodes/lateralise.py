@@ -25,6 +25,7 @@ def _lateralise_sst(
     import numpy as np
 
     from lats.utils.geometry import ants_affine_ras, lateralise, midline_plane, mirror_plane
+    from lats.utils.paths import replace_file, replace_text
 
     od = _P(output_dir)
     od.mkdir(parents=True, exist_ok=True)
@@ -39,18 +40,27 @@ def _lateralise_sst(
         point, normal = np.asarray(m["point_mm"], float), np.asarray(m["normal"], float)
         normal, midline_mode = normal / np.linalg.norm(normal), "qa"
     elif midline_mode == "mirror":
+        import shutil
         import subprocess
 
         sst = nib.load(sst_image)
         ax = int(np.argmax(np.abs(sst.affine[0, :3])))
         mirror = od / "sst_mirror.nii.gz"
-        nib.save(nib.Nifti1Image(np.flip(np.asanyarray(sst.dataobj), ax), sst.affine, sst.header), mirror)
+        flipped = nib.Nifti1Image(np.flip(np.asanyarray(sst.dataobj), ax), sst.affine, sst.header)
+        replace_file(mirror, lambda p: nib.save(flipped, p))
+        work = od / ".tmp-mirror"
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir()
         prefix = od / "mirror_"
         proc = subprocess.run(["antsRegistrationSyN.sh", "-d", "3", "-f", str(sst_image), "-m", str(mirror),
-                               "-o", str(prefix), "-t", "r", "-n", str(threads)], capture_output=True, text=True)
+                               "-o", str(work / "mirror_"), "-t", "r", "-n", str(threads)],
+                              capture_output=True, text=True)
         if proc.returncode != 0:
             tail = "\n".join((proc.stderr or "").splitlines()[-40:]) or "<empty>"
             raise RuntimeError(f"mirror registration failed (exit {proc.returncode})\n--- stderr ---\n{tail}")
+        for f in work.iterdir():
+            f.replace(od / f.name)
+        work.rmdir()
         flip = np.eye(4)
         flip[ax, ax], flip[ax, 3] = -1.0, sst.shape[ax] - 1
         reflection = sst.affine @ flip @ np.linalg.inv(sst.affine) @ ants_affine_ras(f"{prefix}0GenericAffine.mat")
@@ -60,7 +70,7 @@ def _lateralise_sst(
         point, normal = midline_plane(data, img.affine, midline_label, mode=midline_mode)
     lat = lateralise(data, img.affine, point, normal)
 
-    nib.save(nib.Nifti1Image(lat.astype(np.int16), img.affine, img.header), out_path)
+    replace_file(out_path, lambda p: nib.save(nib.Nifti1Image(lat.astype(np.int16), img.affine, img.header), p))
 
     left = int(((lat // 100) == 1).sum())
     right = int(((lat // 100) == 2).sum())
@@ -77,7 +87,7 @@ def _lateralise_sst(
             float(abs(left - right) / (0.5 * total)) if total else float("nan")
         ),
     }
-    json_path.write_text(json.dumps(info, indent=2) + "\n")
+    replace_text(json_path, json.dumps(info, indent=2) + "\n")
     return str(out_path), str(json_path)
 
 

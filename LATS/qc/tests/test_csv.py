@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 FIELDS: tuple[str, ...] = (
     "schema_version",
@@ -97,3 +102,18 @@ def test_app_js_header_and_disposition_match_the_builder_and_this_file() -> None
     assert ",".join(f'"{c}"' for c in header) == CSV_HEADER
 
     assert _js_disposition(js) == DISPOSITION == BUILD_DISPOSITION
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_rows_of_scans_not_in_this_build_are_saved_again() -> None:
+    """Loading a CSV and saving it gives those rows back as they were; a build with fewer scans loses no rating."""
+    js = _APP_JS.read_text(encoding="utf-8")
+    parts = [re.search(r"\n  var CSV_HEADER = \[.*?\];", js, re.DOTALL).group(0)]
+    parts += [re.search(rf"\n  function {name}\(.*?\n  }}\n", js, re.DOTALL).group(0)
+              for name in ("q", "buildCSV", "parseCSV", "importCSV")]
+    row = '"tongueqc_v1","sub-9_ses-1","sub-9","ses-1","sst","4","3","pass","pass","1","a ""note"", here","0","","","TS","2026-12-27T09:00:00Z","7"'
+    text = CSV_HEADER + "\n" + row
+    stubs = ("var SCANS = [], INDEX_BY_ID = new Map(), records = new Map(), others = new Map(), undoSuspended;"
+             "var raterName = () => '', recount = raterName, renderScan = raterName;")
+    run = stubs + "".join(parts) + f"importCSV({json.dumps(text)}); process.stdout.write(buildCSV());"
+    assert subprocess.run(["node", "-e", run], capture_output=True, text=True, check=True).stdout == text

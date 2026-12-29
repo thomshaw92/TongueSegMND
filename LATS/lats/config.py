@@ -73,6 +73,7 @@ class LatsConfig:
     trim_sd: float = 2.0
     prob_cut: float = 0.99           # drop template tongue below this tongue probability; 0 is off
     dark_sd: float = 3.0             # remove thick dark tongue below median - this many robust SD; 0 is off
+    dark_on: str = "n4"              # image the dark cut measures: "n4" (bias-corrected within the tongue) or "template"
     side_shave: bool = True          # outermost side voxel of vertical and superior longitudinal removed
     atlas_dir: Path | None = None    # dir with <id>_T1w and <id>_labels atlases
     qa_labels: Path | None = None

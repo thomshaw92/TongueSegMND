@@ -20,8 +20,12 @@ under the dataset's own IDs. They remain CC0; the code licence does not cover th
    the fixed network tongue at Dice below 0.5 is registered again from the network tongue's centre, and left out if
    it still misses. Each voxel then takes the class (background or a muscle) that maximises the network's probability
    to the power 1/1.5 times the kept atlases' votes (plus 0.01 each), so the atlases can add and remove tongue
-   (`details/sst/sst_seg_refined.nii.gz`, per-atlas results in `details/sst/prior_refine.json`). If fewer than half the atlases are
-   kept, the network's own labels go on to `autofix` instead and the run is flagged `atlas_failed`, which the QA app
+   (`details/sst/sst_seg_refined.nii.gz`, per-atlas results in `details/sst/prior_refine.json`). Where the network has
+   the muscles turned round (its line from the middle of superior longitudinal to the middle of genioglossus is over
+   25° from the atlases'), the atlases alone name the muscles. The two still decide together what is tongue, but what
+   the network calls genioglossus or inferior longitudinal above the tongue of most atlases gets probability 0, and
+   `autofix` drops it at its probability cut. Such a run is flagged `network_turned`. If fewer than half the atlases
+   are kept, the network's own labels go on to `autofix` instead and the run is flagged `atlas_failed`, which the QA app
    shows as a likely exclusion. A run with a retried or left-out atlas is flagged (`atlas_retried`, `atlas_dropped`),
    and `<run>_flags.json` records how much tongue the atlas step removed and added against the network with the fixes.
    `autofix` then corrects the SST labels:
@@ -31,7 +35,9 @@ under the dataset's own IDs. They remain CC0; the code licence does not cover th
    - trims superior and inferior longitudinal surface voxels outside each muscle's own intensity band, superior
      longitudinal's measured before the cap (`--sl-trim-layers`, `--il-trim-layers`, `--trim-sd`);
    - moves inferior longitudinal that lies above superior longitudinal or in the top quarter of its coronal slice;
-   - removes thick dark tongue joined to the outside (`--dark-sd`);
+   - removes thick dark tongue joined to the outside (`--dark-sd`), measured on the bias-corrected SST, or on the SST
+     itself with `--dark-on template`, where a dark front stays dark; dark pieces centred in the lowest 35% of the
+     tongue's height stay, as the base of genioglossus is darker than the rest;
    - drops tongue below the tongue probability set by `--prob-cut` (0.99; 0 turns this off; the atlas step's
      probability with `--prior-refine`), then restores the superior longitudinal cap;
    - smooths the outline by 2 mm, removing voxels only, so no voxel changes muscle;
@@ -50,8 +56,8 @@ under the dataset's own IDs. They remain CC0; the code licence does not cover th
      hook under genioglossus;
    - again moves superior longitudinal lying underneath vertical and restores the cap, so the finished labels cover the
      dorsum;
-   - keeps vertical, superior longitudinal and genioglossus in one piece each; smaller pieces join the muscles around
-     them.
+   - keeps vertical, superior longitudinal and genioglossus in one piece each, and drops inferior longitudinal pieces
+     under 50 mm³; what goes joins the muscles around it.
 
    Each session's warped labels get the stray-piece step too, but are not smoothed. `--no-autofix` skips autofix for both
    the template and the sessions.
@@ -75,7 +81,7 @@ lats -o out/ --container tongue-seg:amd64 ses-01_T1w.nii.gz ses-02_T1w.nii.gz
 lats -o out/ --runtime native --pipeline /path/to/run_tongue_pipeline.py --prior-refine --atlas-dir atlas-assets ses-01_T1w.nii.gz ses-02_T1w.nii.gz
 ```
 
-Give one image per session, in acquisition order. Main flags: `--container`, `--pipeline`, `-R/--runtime`, `-M/--modality`, `-n/--n4`, `--denoise`, `--prior-refine`, `--no-autofix`, `--sl-trim-layers`, `--il-trim-layers`, `--trim-sd`, `--prob-cut`, `--dark-sd`, `--no-side-shave`, `--atlas-dir`, `-c/--plugin`, `-j/--n-procs`, `--no-jacobian`, `--no-shape`, `--no-qc`, `-b/--keep-tmp`, `--overwrite`, `--dry-run`, `--check-deps`.
+Give one image per session, in acquisition order. Main flags: `--container`, `--pipeline`, `-R/--runtime`, `-M/--modality`, `-n/--n4`, `--denoise`, `--prior-refine`, `--no-autofix`, `--sl-trim-layers`, `--il-trim-layers`, `--trim-sd`, `--prob-cut`, `--dark-sd`, `--dark-on`, `--no-side-shave`, `--atlas-dir`, `-c/--plugin`, `-j/--n-procs`, `--no-jacobian`, `--no-shape`, `--no-qc`, `-b/--keep-tmp`, `--overwrite`, `--dry-run`, `--check-deps`.
 
 ## Outputs
 
@@ -101,7 +107,8 @@ session.
   or more sessions, a session whose tongue is shifted more than 5 mm or rotated more than 2.25 degrees from the
   template, or whose mean warp exceeds 2 mm, is flagged `position_tpNN`: its tongue or jaw position may differ from the
   other sessions.
-- `<run>_flags.json`: provisional checks of the run.
+- `<run>_flags.json`: provisional checks of the run. `dark_tongue` marks a run where the dark cut at 2 SD, measured on
+  the SST itself, would remove more than 5% of the final tongue (`dark_tongue_pct`); the QA app offers that cut.
 - `<run>_template.nii.gz` and `<run>_template_labels.nii.gz`: the template and its final labels.
 - `sub-X_ses-Y_labels.nii.gz`: the labels in each session's native space.
 - `qc/sub-X_ses-Y.png`: a QC montage per session.
@@ -120,8 +127,9 @@ images and labels, `flags.json`) and `intermediate/enhance_crop/` (each session'
 After QA, `lats -o <run> --qa-labels <corrected template labels> <images>` re-applies the corrections to every session,
 reusing the run's template and registrations; the original run's outputs move to `details/pre_qa/`, and a later
 re-apply replaces the previous re-apply's outputs. `lats -o <run> --refix <images>` does the same with the automatic
-fixes of this LATS version run again on the run's unfixed template labels. A full run refuses a folder that has been
-through QA; give it a new `-o`. A full run also refuses a folder that holds a finished run unless given
+fixes of this LATS version run again on the run's unfixed template labels, after renaming the muscles of a turned
+network from the saved atlas votes (the labels from before go to `details/pre_qa/` as well). A full run refuses a folder
+that has been through QA; give it a new `-o`. A full run also refuses a folder that holds a finished run unless given
 `--overwrite`, which first deletes that run's outputs.
 
 `python -m lats.arrange <run>...` lays out finished runs again, and moves a finished run from an older LATS, which kept
