@@ -1,4 +1,4 @@
-"""Per-timepoint QC montage with the labels overlaid."""
+"""Picture of the labels on each session."""
 from __future__ import annotations
 
 from nipype.interfaces.utility import Function
@@ -37,7 +37,6 @@ def _qc_for_timepoint(
     vol = np.asarray(img.get_fdata(), dtype=float)
     lab = np.rint(np.asarray(seg.get_fdata())).astype(int)
 
-    # Centre the montage on the segmentation, not the image.
     idx = np.argwhere(lab > 0)
     if idx.size:
         cx, cy, cz = (int(v) for v in idx.mean(axis=0).round())
@@ -75,7 +74,6 @@ def _qc_for_timepoint(
 
 
 def build_qc(config: LatsConfig) -> pe.MapNode:
-    """MapNode over timepoints. Caller wires ``warped_labels``."""
     node = pe.MapNode(
         Function(
             input_names=["timepoint_idx", "image", "warped_labels", "output_dir"],
@@ -86,7 +84,6 @@ def build_qc(config: LatsConfig) -> pe.MapNode:
         iterfield=["timepoint_idx", "image", "warped_labels"],
     )
     node.inputs.timepoint_idx = list(range(config.n_timepoints))
-    # With qc_preproc, ``image`` is wired from native_qc in the workflow.
     if not config.qc_preproc:
         node.inputs.image = [str(tp.image) for tp in config.timepoints]
     node.inputs.output_dir = str(qc_dir(config.output_prefix))

@@ -7,12 +7,12 @@ dist/
 .pytest_cache/
 .venv/
 
-# LATS run outputs (never commit patient data or derivatives)
+# LATS runs and imaging data
 out/
 out_*/
 *_nipype/
 *.nii
 *.nii.gz
 
-# Keep the atlases, needed at runtime.
+# atlases
 !atlas-assets/*.nii.gz

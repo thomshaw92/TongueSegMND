@@ -1,4 +1,3 @@
-"""Jacobian volumes end to end with ANTs, and left and right in world space."""
 from __future__ import annotations
 
 import csv
@@ -15,7 +14,7 @@ from lats.nodes.stats import _aggregate, _stats_for_timepoint
 
 
 def test_jacobian_volume_is_template_box_times_both_scales(tmp_path, ants):
-    """An 8 mm box; the session is 0.9x the SST (|det| 0.729) and 1.05x the segmenter template (1.157625)."""
+    """An 8 mm box. The session is 0.9x the template (|det| 0.729) and 1.05x the segmenter template (1.157625)."""
     lab = np.zeros((16, 16, 16), np.uint8)
     lab[4:12, 4:12, 4:12] = 1
     seg, sst, labels = str(tmp_path / "sst_seg.nii.gz"), str(tmp_path / "sst.nii.gz"), tmp_path / "labels.txt"

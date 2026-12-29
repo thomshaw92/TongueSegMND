@@ -1,11 +1,10 @@
-// Minimal NIfTI-1 read/write. readNifti takes a decompressed ArrayBuffer and returns
-// voxel data in C order (z fastest), as postproc.js and reference/postproc_ref.py expect.
+// Minimal NIfTI-1 reader and writer. Voxel data in C order (z fastest).
 
 const DT = { 2: Uint8Array, 4: Int16Array, 8: Int32Array, 16: Float32Array, 64: Float64Array, 256: Int8Array, 512: Uint16Array, 768: Uint32Array };
 
 export function readNifti(buf) {
   const dv = new DataView(buf);
-  // sizeof_hdr; the typed-array voxel read below only handles little-endian
+  // sizeof_hdr
   if (dv.getInt32(0, true) !== 348) throw new Error('not a little-endian NIfTI-1 file (big-endian and NIfTI-2 files are not supported)');
   const g16 = (o) => dv.getInt16(o, true), gf = (o) => dv.getFloat32(o, true);
   const nx = g16(42), ny = g16(44), nz = Math.max(1, g16(46));
@@ -38,7 +37,7 @@ export function readNifti(buf) {
 
 export const sameAffine = (a, b, tol = 1e-3) => a.every((row, i) => row.every((v, j) => Math.abs(v - b[i][j]) <= tol));
 
-// Write a label volume (uint8) reusing the input header, patched to datatype 2.
+// Write labels as uint8 with the header of the input.
 export function writeNiftiLabels(header, dataC, dims) {
   const [nx, ny, nz] = dims, nVox = nx * ny * nz;
   const voxOffset = header.length;

@@ -1,4 +1,4 @@
-"""Band profiles of Jacobian volume change along the tongue, from a finished multi-session LATS run."""
+"""Volume change in bands along the tongue, from the Jacobians of a finished run with two or more sessions."""
 from __future__ import annotations
 
 import argparse
@@ -17,23 +17,23 @@ SIDES = {"both": None, "left": 1, "right": 2}
 
 
 def _canonical(path):
-    """Load an image in RAS orientation, returning (data, affine)."""
+    """Image data and affine in RAS order."""
     img = nib.as_closest_canonical(nib.load(str(path)))
     return np.asarray(img.get_fdata()), img.affine
 
 
 def _reported(path):
-    """Read LATS's per-label Jacobian figures: {label_id: (name, jac_volume_mm3, mean_logjac)}."""
+    """{label: (name, volume in mm3, mean log-Jacobian)} from a LATS volumes file."""
     rows = [line.split("\t") for line in Path(path).read_text().splitlines() if line.strip()]
     return {int(r[0]): (r[1], float(r[2]), float(r[3])) for r in rows}
 
 
 def band_rows(out: Path, n: int = 10, axis: str = "ap") -> list[dict]:
-    """Per timepoint, band, label and side: Jacobian volume and mean log-Jacobian."""
+    """Volume and mean log-Jacobian per session, band, label and side."""
     out = Path(out)
     timepoints = json.loads(manifest_path(out).read_text())["timepoints"]
     if len(timepoints) < 2:
-        raise ValueError(f"{out} is a single-session run; band profiles need a multi-session run")
+        raise ValueError(f"{out} has one session. Band profiles need two or more")
     lat, affine = _canonical(sst_dir(out) / "sst_seg_lateralised.nii.gz")
     lat = np.rint(lat).astype(int)
     tongue = lat > 0
@@ -58,8 +58,8 @@ def band_rows(out: Path, n: int = 10, axis: str = "ap") -> list[dict]:
             in_label = np.ones(muscle.size, bool) if label_id == 0 else muscle == label_id
             if not np.isclose(jac[in_label].sum() * voxel_mm3 * scale_vol, jac_total, rtol=1e-5) or \
                     not np.isclose(logjac[in_label].mean() + add_logjac, logjac_mean, atol=2e-6):
-                raise ValueError(f"{out}: the template labels do not reproduce LATS's own figures for {tag} "
-                                 f"{name}; refusing to write bands from mismatched labels")
+                raise ValueError(f"{out}: the template labels do not reproduce the volumes in this run for {tag} "
+                                 f"{name}. No bands written")
             for side_name, side_code in SIDES.items():
                 m = in_label if side_code is None else in_label & (side == side_code)
                 count = np.bincount(band[m], minlength=n)
@@ -78,10 +78,10 @@ def band_rows(out: Path, n: int = 10, axis: str = "ap") -> list[dict]:
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="python -m lats.bands", description=__doc__)
-    p.add_argument("runs", nargs="+", type=Path, help="finished multi-session LATS output folders")
-    p.add_argument("-n", "--bands", type=int, default=10, help="number of equal-width bands (default 10)")
+    p.add_argument("runs", nargs="+", type=Path, help="output folders of finished LATS runs with two or more sessions")
+    p.add_argument("-n", "--bands", type=int, default=10, help="number of bands of equal width (default: 10)")
     p.add_argument("--axis", choices=AXES, default="ap",
-                   help="ap: tongue tip (0) to root (1), the default; si: top (0) to bottom (1)")
+                   help="ap: from the tip (0) to the root (1). si: from the top (0) to the bottom (1). Default: ap")
     args = p.parse_args(argv)
     failed = 0
     for out in args.runs:

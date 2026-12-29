@@ -1,4 +1,5 @@
-"""Atlas step: the OSF manual tongues registered to the SST and combined with the network (``lats.utils.prior``)."""
+"""Atlas step: register the hand-labelled tongues to the template and combine them with the network
+(lats.utils.prior)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -16,9 +17,8 @@ def atlas_ids(atlas_dir) -> list[str]:
 
 
 def rename_turned(out: Path) -> None:
-    """The atlas step's rule for a network with the muscles turned round, on a finished run: rewrites the step's labels,
-    probabilities and report from the atlas votes and the network tongue probability the run keeps. The first time, the
-    labels and probabilities it replaces are copied to pre_qa/."""
+    """For a finished run whose network had the muscles turned round: write the labels, probabilities and report
+    again with the muscles named by the atlases. The first time, the old files are copied to pre_qa/."""
     import json
     import shutil
     import sys
@@ -32,7 +32,7 @@ def rename_turned(out: Path) -> None:
     report, saved, prob = sd / "prior_refine.json", sd / "atlas_votes.nii.gz", sd / "network" / "sst_seg_tongue_prob.nii.gz"
     missing = [p.name for p in (report, saved, prob) if not p.is_file()]
     if missing:
-        print(f"note: {', '.join(missing)} not in {sd}; the network's muscles are not checked against the atlases", file=sys.stderr)
+        print(f"note: {', '.join(missing)} not in {sd}, the network's muscles are not checked against the atlases", file=sys.stderr)
         return
     info, seg = json.loads(report.read_text()), nib.load(sd / "sst_seg.nii.gz")
     raw, votes = np.asanyarray(seg.dataobj), np.asanyarray(nib.load(saved).dataobj)
@@ -52,12 +52,12 @@ def rename_turned(out: Path) -> None:
 
 def _atlas_step(sst: str, dl_seg: str, net_seg: str, dl_probs: str, atlas_dir: str, output_dir: str,
                 temperature: float = 1.5, min_dice: float = 0.5) -> tuple[str, str, str]:
-    """Registers every atlas to the SST from an identity start. An atlas whose tongue overlaps the network tongue
-    (net_seg) at Dice below min_dice is registered again from the network tongue's centre, and left out if still below.
-    The kept atlases' labels are votes for tempered Bayes; where the network has the muscles turned round, the atlases
-    alone name the muscles (atlas_muscles). If fewer than half the atlases are kept, the network's own labels and
-    probabilities (dl_seg, dl_probs) pass through and the run is marked atlas_failed.
-    Returns (refined_seg, refined_probs, report_json)."""
+    """Register every atlas to the template and use the atlas labels as votes.
+
+    An atlas that overlaps the network tongue at Dice below min_dice is registered again from the centre of the
+    network tongue, and left out if the Dice is still too low. If the network has the muscles turned round, the
+    atlases name the muscles. If fewer than half the atlases are left, the network's labels and probabilities are
+    used and the run is marked atlas_failed. Returns (labels, probabilities, report json)."""
     import json
     import os
     import shutil
@@ -80,7 +80,7 @@ def _atlas_step(sst: str, dl_seg: str, net_seg: str, dl_probs: str, atlas_dir: s
     img = np.asanyarray(ref.dataobj).astype(np.float32)
     net = np.rint(np.asanyarray(seg.dataobj)) > 0
     if not net.any():
-        raise ValueError(f"atlas step: no tongue in {net_seg}, so there is nothing to check the atlases against")
+        raise ValueError(f"atlas step: no tongue in {net_seg}")
     probs = np.asanyarray(nib.load(dl_probs).dataobj).astype(np.float32)
     if probs.shape != net.shape + (5,) or img.shape != net.shape:
         raise ValueError(f"atlas step: probabilities {probs.shape}, labels {net.shape} and template {img.shape} do not match")

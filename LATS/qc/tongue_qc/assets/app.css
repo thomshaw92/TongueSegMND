@@ -1,4 +1,4 @@
-/* Tongue-QC rater app -- no external assets. */
+/* Tongue-QC rating app */
 
 :root {
   --bg: #141517;
@@ -26,8 +26,7 @@
   --side-w: 380px;
   --ov-op: 0.55;
 
-  /* --rowh: height of one strip row, set per plane by fitViewer() in index.html;
-     the calc()s below are the fallback. --viewer-chrome: non-strip height. */
+  /* --rowh: height of a strip row, set by fitViewer() in index.html. --viewer-chrome: height of everything else. */
   --viewer-chrome: 190px;
   --rowh: 110px;
 
@@ -85,7 +84,7 @@ kbd {
   padding: 0 14px 6px;
 }
 
-/* density (v) fallbacks */
+/* row heights before fitViewer() runs */
 
 body[data-density="both"]    { --rowh: calc((100vh - var(--viewer-chrome)) / 6); }
 body[data-density="overlay"] { --rowh: calc((100vh - 150px) / 3); }
@@ -97,10 +96,10 @@ body[data-density="focus"]   { --rowh: calc((100vh - 130px) / 2); }
   body[data-density="focus"]   { --rowh: calc((100dvh - 130px) / 2); }
 }
 
-/* overlay-only: drop the plain MRI row, keep MRI+overlay */
+/* overlay only */
 body[data-density="overlay"] #planes .row.plain { display: none; }
 
-/* focus: one plane at a time, allowed to use the full column width */
+/* focus: one plane, full width */
 body[data-density="focus"] #planes .plane { display: none; }
 body[data-density="focus"] #planes .plane.focused { display: block; max-width: 100% !important; }
 
@@ -152,12 +151,12 @@ body[data-density="focus"] #planes .plane.focused { display: block; max-width: 1
   color: var(--fg-faint);
 }
 
-/* focus-bar chips; #ckchip mirrors #ckstatus */
+/* focus bar */
 #fbtools {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-left: 10px;   /* .fb-sub already carries the `margin-left: auto` push */
+  margin-left: 10px;
   flex: 0 0 auto;
 }
 
@@ -233,7 +232,7 @@ body[data-density="focus"] #planes .plane.focused { display: block; max-width: 1
   margin: 0 auto;
 }
 
-/* Rows shrink-to-fit so the inline aspect-ratio from app.js follows --rowh. */
+/* the width of a row follows from the aspect ratio set in app.js */
 .rows {
   display: flex;
   flex-direction: column;
@@ -260,7 +259,7 @@ body[data-density="focus"] #planes .plane.focused { display: block; max-width: 1
   background-repeat: no-repeat;
 }
 
-/* Set while a row's bg+overlay pair is still decoding. */
+/* images still loading */
 .row.loading { opacity: .35; }
 
 .strip {
@@ -270,11 +269,10 @@ body[data-density="focus"] #planes .plane.focused { display: block; max-width: 1
   width: 100%;
   height: 100%;
   border: 0;
-  /* letterbox, never stretch, if the row's aspect-ratio is stale */
+  /* never stretch */
   object-fit: contain;
 }
 
-/* Opacity is tracked per overlay mode in index.html; contour has a floor. */
 .strip.ov {
   opacity: var(--ov-op);
   pointer-events: none;
@@ -284,7 +282,7 @@ body[data-ovmode="contour"] .strip.ov {
   opacity: max(var(--ov-op), 0.85);
 }
 
-/* `h` (hold to hide) must beat the contour floor above, hence !important. */
+/* `h` hides the overlay */
 body.ovhidden .strip.ov { opacity: 0 !important; }
 
 .marks {
@@ -591,7 +589,7 @@ input:focus, textarea:focus {
 .toothchip[hidden] { display: none; }
 .toothchip.asking { box-shadow: 0 0 14px -3px var(--tooth); }
 
-/* Tooth follow-up bar: fixed, so it stays out of fitViewer()'s layout. */
+/* tooth questions */
 #toothask {
   position: fixed;
   top: 0;
@@ -838,7 +836,7 @@ details > summary {
   cursor: zoom-in;
 }
 
-/* checkpoint status */
+/* save status */
 
 #ckstatus {
   padding: 6px 8px;
@@ -869,9 +867,7 @@ details > summary {
   white-space: pre;
 }
 
-/* rating anchors (`s`) */
-
-/* #scalebody is filled from TONGUE_QC_SCALE.md at build time. */
+/* rating scale (`s`) */
 
 #scalebody {
   max-height: 46vh;
@@ -934,7 +930,7 @@ details > summary {
 #scalebody hr { border: 0; border-top: 1px solid var(--line-soft); margin: 8px 0; }
 #scalebody ol, #scalebody ul { margin: 5px 0; padding-left: 18px; }
 
-/* the `s` slide-over */
+/* rating scale panel */
 
 #scaleover {
   position: fixed;
@@ -978,7 +974,7 @@ details > summary {
   padding: 12px 16px 30px;
 }
 
-/* the slide-over gets the same typography, just larger */
+/* larger text in the panel */
 #scaleoverbody { font-size: 12.5px; line-height: 1.55; color: var(--fg-dim); }
 #scaleoverbody h1, #scaleoverbody h2, #scaleoverbody h3 {
   margin: 14px 0 6px;
@@ -1020,7 +1016,7 @@ details > summary {
 #scaleoverbody hr { border: 0; border-top: 1px solid var(--line-soft); margin: 12px 0; }
 #scaleoverbody ol, #scaleoverbody ul { margin: 6px 0; padding-left: 20px; }
 
-/* wide content must scroll inside itself, never widen the panel */
+/* scroll wide tables */
 #scalebody table, #scaleoverbody table { display: table; }
 #scalebody, #scaleoverbody { overflow-x: auto; }
 
@@ -1053,9 +1049,7 @@ details > summary {
   :root { --side-w: 320px; }
 }
 
-/* Plain styling: keep last so it overrides the rules above. */
-
-/* no glow, no gradients, no wide tracking */
+/* these rules override the ones above */
 #focusbar,
 #toothask,
 #barfill            { background: var(--panel-2) !important; }
@@ -1070,10 +1064,8 @@ details > summary {
 #qcpanel h2, #scalebody h1, #scalebody h2, #scaleoverbody h2
                     { letter-spacing: normal !important; }
 
-/* neutral key caps */
 kbd                 { background: #2c2f33; border-color: var(--line); color: var(--fg); }
 
-/* calmer chrome */
 .card               { background: var(--panel-2); border: 1px solid var(--line); }
 .card h2            { color: var(--fg-dim); font-weight: 600; text-transform: none; }
 .rate.active        { border-color: var(--fg) !important; }

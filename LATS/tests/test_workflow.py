@@ -1,4 +1,3 @@
-"""Structural tests: no ANTs, no container, no data."""
 from __future__ import annotations
 
 import dataclasses
@@ -69,7 +68,6 @@ def test_sst_is_single_modality_two_iterations(tmp_path):
     cfg = _config(tmp_path)
     wf = build_workflow(cfg)
     sst = wf.get_node("sst")
-    # single modality (-k 1), two iterations; images are wired from prep_crop
     assert sst.inputs.n_modalities == 1
     assert sst.inputs.iterations == 2
 
@@ -77,11 +75,11 @@ def test_sst_is_single_modality_two_iterations(tmp_path):
 def test_single_session_uses_copy_sst_and_no_jacobian(tmp_path):
     wf = build_workflow(_config(tmp_path, n_tp=1))
     names = set(wf.list_node_names())
-    assert "sst" in names          # the copy-through SST node
+    assert "sst" in names
     assert "segment_sst" in names
     assert "warp_labels" in names
-    assert "jacobian" not in names  # nothing longitudinal to measure
-    assert "shape" in names         # shape still runs on the one session
+    assert "jacobian" not in names
+    assert "shape" in names
 
 
 def test_mapnode_iterfields_match_timepoint_count(tmp_path):
@@ -93,27 +91,22 @@ def test_mapnode_iterfields_match_timepoint_count(tmp_path):
 
 
 def test_runtime_resolution(tmp_path):
-    # a .sif always implies apptainer, whatever else is on PATH
     cfg = _config(tmp_path, runtime="auto", container="x.sif")
     assert cfg.resolved_runtime() == "apptainer"
 
-    # no container but a pipeline script -> native
     cfg2 = _config(tmp_path, runtime="auto", container=None,
                    pipeline=Path("run_tongue_pipeline.py"))
     assert cfg2.resolved_runtime() == "native"
 
-    # neither -> refuse to guess
     cfg3 = _config(tmp_path, runtime="auto", container=None, pipeline=None)
     with pytest.raises(ValueError):
         cfg3.resolved_runtime()
 
-    # explicit runtime always wins
     cfg4 = _config(tmp_path, runtime="docker", container="x.sif")
     assert cfg4.resolved_runtime() == "docker"
 
 
 def test_deps_allows_single_session(tmp_path):
-    # single-session is a supported mode (cross-sectional, same layout).
     from lats.deps import check_dependencies
 
     cfg = _config(tmp_path, n_tp=1)

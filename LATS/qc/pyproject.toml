@@ -1,7 +1,7 @@
 [project]
 name = "tongue-qc"
 version = "0.1.0"
-description = "Two-keystroke visual QC for tongue MRI segmentations"
+description = "Rating app for tongue segmentations"
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [{ name = "Thom Shaw" }]

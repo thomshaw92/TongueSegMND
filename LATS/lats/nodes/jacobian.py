@@ -1,4 +1,4 @@
-"""Log-Jacobian deformation-based volumes."""
+"""Volumes from the Jacobian of the deformation."""
 from __future__ import annotations
 
 from nipype.interfaces.utility import Function
@@ -9,7 +9,8 @@ from ..utils.paths import jacobian_dir
 
 
 def native_scale_factors(native_affine: str) -> tuple[float, float]:
-    """Return (scale_vol, add_logjac): multiply volumes by scale_vol, add add_logjac."""
+    """Return (scale_vol, add_logjac) for native space: multiply volumes by the first, add the second to the
+    log-Jacobian."""
     import math
 
     from lats.utils.checks import affine_det
@@ -29,7 +30,7 @@ def _jacobian_for_timepoint(
     output_dir: str,
     keep_tmp: bool,
 ) -> tuple[str, str, str]:
-    """Return (jacobian_image, logjacobian_image, volumes_file)."""
+    """Return (jacobian image, log-Jacobian image, volumes file)."""
     import subprocess
     from pathlib import Path as _P
 
@@ -56,7 +57,7 @@ def _jacobian_for_timepoint(
                 f"  cmd={' '.join(cmd)}\n--- stderr (tail) ---\n{tail}"
             )
 
-    # 1. Collapse affine + warp into one SST-grid field, ordered as for resampling tp->SST.
+    # affine and warp in one field on the template grid
     compose = [
         "antsApplyTransforms", "-d", "3",
         "-r", str(sst),
@@ -67,11 +68,10 @@ def _jacobian_for_timepoint(
     compose += ["-t", str(affine)]
     _run(compose)
 
-    # 2. Determinant, plain and log (args: dim field out doLog useGeometric).
+    # dim, field, output, log, geometric
     _run(["CreateJacobianDeterminantImage", "3", str(composite), str(jac_path), "0", "0"])
     _run(["CreateJacobianDeterminantImage", "3", str(composite), str(log_path), "1", "0"])
 
-    # 3. Integrate over each SST-space label.
     jac_img = nib.load(str(jac_path))
     jac = jac_img.get_fdata()
     log_jac = nib.load(str(log_path)).get_fdata()
@@ -97,7 +97,6 @@ def _jacobian_for_timepoint(
         mean_logjac = float(log_jac[mask].mean()) + add_logjac
         out_lines.append(f"{label_id}\t{name}\t{jac_volume_mm3:.4f}\t{mean_logjac:.6f}")
 
-    # Whole tongue: every labelled voxel.
     whole = lab > 0
     if whole.any():
         out_lines.append(
@@ -107,7 +106,6 @@ def _jacobian_for_timepoint(
 
     vols_path.write_text("\n".join(out_lines) + "\n")
 
-    # Nothing downstream reads the composite field; keep it only with keep_tmp.
     if not keep_tmp:
         composite.unlink(missing_ok=True)
 
@@ -115,7 +113,6 @@ def _jacobian_for_timepoint(
 
 
 def build_jacobian(config: LatsConfig) -> pe.MapNode:
-    """MapNode over timepoints. Caller wires the SST, transforms and labels."""
     node = pe.MapNode(
         Function(
             input_names=[

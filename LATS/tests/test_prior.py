@@ -1,4 +1,3 @@
-"""Atlas step: tempered Bayes, and re-registering atlases that miss the network tongue, and leaving out those that still miss."""
 from __future__ import annotations
 
 import json
@@ -24,8 +23,8 @@ def test_tempered_bayes_follows_the_network_without_votes_and_the_atlases_with_t
 
 
 def _turned():
-    """A tongue as 23 atlases have it, their votes (2 of them reach up into the palate), and a network with that tongue
-    upside down and the palate called genioglossus."""
+    """A tongue, the votes of 23 atlases (2 reach into the palate), and a network with the tongue upside down and
+    the palate as genioglossus."""
     lab = np.zeros((20, 20, 24), np.uint8)
     lab[4:16, 3:17, 4:16] = 1
     lab[4:16, 3:17, 13:16] = 2

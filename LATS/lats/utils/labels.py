@@ -1,4 +1,4 @@
-"""Tongue label map, matching the segmenter's label ids."""
+"""Tongue labels, with the segmenter's numbers."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -12,7 +12,7 @@ TONGUE_LABELS: dict[int, str] = {
     4: "genioglossus",
 }
 
-# Writes "<id> <name>" lines, the format the stats and jacobian nodes parse.
+# one "<id> <name>" per line
 def write_labels_file(path: Path, labels: dict[int, str] | None = None) -> Path:
     labels = labels or TONGUE_LABELS
     path.parent.mkdir(parents=True, exist_ok=True)

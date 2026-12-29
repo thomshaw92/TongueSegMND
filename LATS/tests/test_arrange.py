@@ -1,4 +1,3 @@
-"""arrange lays out a finished run (also one from an older LATS) and work.zip round-trips the working files."""
 from __future__ import annotations
 
 import csv

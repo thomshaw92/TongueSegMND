@@ -3,7 +3,7 @@ set -euo pipefail
 
 if [ $# -lt 3 ] || [ -z "${SLURM_ARRAY_TASK_ID:-}" ]; then
   echo "Usage: lats_task.sh LIST IMAGE.sif LATS_OPTIONS..." >&2
-  echo "Run by lats_submit.sh as a Slurm array task; line SLURM_ARRAY_TASK_ID of LIST is the run." >&2
+  echo "Started by lats_submit.sh as a Slurm array task, for line SLURM_ARRAY_TASK_ID of LIST." >&2
   exit 2
 fi
 
@@ -32,6 +32,8 @@ qa_labels() {
 qa_included() { local j=${1%.nii.gz}.json; [ -f "$j" ] && grep -q '"status": "done"' "$j" && grep -q '"decision": "include"' "$j"; }
 qa_applied() {
   local j=${2%.nii.gz}.json
+  # template included unchanged, nothing to apply
+  [ -e "$1/details/qa_applied.json" ] || { grep -q '"unchanged": true' "$j" 2>/dev/null; return; }
   grep -q "\"sha256\": \"$(sha256 "$2")\"" "$1/details/qa_applied.json" 2>/dev/null || return 1
   if [ -f "$j" ]; then grep -q "\"sidecar_sha256\": \"$(sha256 "$j")\"" "$1/details/qa_applied.json"
   else grep -q '"sidecar_sha256": null' "$1/details/qa_applied.json"; fi
@@ -43,8 +45,8 @@ if [ "$ow" = 0 ] && finished "$out"; then
   if [ ! -f "$out/inputs.txt" ]; then echo "note: no inputs.txt in $out, sessions not checked"
   elif [ "$(cat "$out/inputs.txt")" != "$(printf '%s\n' "${imgs[@]}")" ]; then
     if [ -e "$out/details/qa_applied.json" ] || [ -e "$out/details/pre_qa" ]; then
-      echo "sessions changed in a run that has been through QA, which LATS does not overwrite: move $out aside, rerun, and redo its QA" >&2
-    else echo "sessions changed: resubmit just this line (--tasks) with --overwrite added to the LATS options after --: $out" >&2; fi
+      echo "sessions changed in a run that has been through QA: move $out away, run LATS again and redo the QA" >&2
+    else echo "sessions changed: resubmit just this line (--tasks) with --overwrite after --: $out" >&2; fi
     exit 1
   fi
 fi
@@ -52,7 +54,7 @@ qa_args=() want=
 if [ -n "${LATS_QA_DIR:-}" ]; then
   qa_file=$(qa_labels "$id" "$LATS_QA_DIR")
   if [ ! -r "$qa_file" ] || ! qa_included "$qa_file"; then
-    echo "no included QA labels for $id (labels with a record marked done, include), nothing to do: $qa_file"
+    echo "no included QA labels for $id, nothing to do: $qa_file"
     exit 0
   fi
   want=$qa_file
@@ -77,7 +79,7 @@ mkdir -p "$out"
 if command -v flock >/dev/null; then
   exec 9>"$out/.lats.lock"
   rc=0; flock -n 9 || rc=$?
-  if [ "$rc" = 1 ]; then echo "another task is running LATS in $out; not starting a second one" >&2; exit 1; fi
+  if [ "$rc" = 1 ]; then echo "another task is running LATS in $out" >&2; exit 1; fi
   [ "$rc" = 0 ] || echo "note: could not lock $out (flock exit code $rc), running without a lock"
 fi
 

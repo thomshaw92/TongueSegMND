@@ -1,4 +1,4 @@
-"""Single-subject template (SST) via ``antsMultivariateTemplateConstruction2.sh``."""
+"""Template from the sessions of one person, with antsMultivariateTemplateConstruction2.sh."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -18,7 +18,6 @@ from ..utils.paths import sst_work_dir
 
 
 class _AMTCInputSpec(CommandLineInputSpec):
-    """Inputs for ``antsMultivariateTemplateConstruction2.sh``."""
     output_prefix = traits.Str(
         mandatory=True, argstr="-o %s", position=0,
         desc="output prefix (e.g. .../T_)",
@@ -66,12 +65,11 @@ class _AntsMultivariateTemplateConstruction2(CommandLine):
 
 
 def amtc_plugin_code(plugin: str) -> int:
-    """Map a Nipype plugin to AMTC2 ``-c``; never a cluster-submission code."""
+    """Value of -c for a nipype plugin. Never one that submits cluster jobs."""
     return {"Linear": 0}.get(plugin, 2)
 
 
 def build_sst(config: LatsConfig) -> pe.Node:
-    """Return the SST node. Caller wires ``images`` (the cropped sessions)."""
     out_dir = sst_work_dir(config.output_prefix)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -86,13 +84,13 @@ def build_sst(config: LatsConfig) -> pe.Node:
     sst.inputs.parallel_control = amtc_plugin_code(config.plugin)
     sst.inputs.n_cores = config.n_procs
     sst.inputs.n4_bias = 0
-    # Cap ITK threads for AMTC2's child antsRegistration processes.
+    # limits the threads of the registrations that AMTC2 starts
     sst.inputs.environ = {"ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS": str(config.n_procs)}
     return sst
 
 
 def build_single_session_sst(config: LatsConfig) -> pe.Node:
-    """1-session run: publish the one cropped image as ``T_template0``."""
+    """With one session, the crop is the template."""
     from nipype.interfaces.utility import Function
 
     node = pe.Node(
@@ -120,7 +118,7 @@ def _single_session_template(images, output_dir: str) -> str:
 
 
 def build_publish_sst(config: LatsConfig) -> pe.Node:
-    """Publish the SST onto the exact crop grid, in ``sst/``."""
+    """Write the template on the grid of the crops, in sst/."""
     from nipype.interfaces.utility import Function
 
     node = pe.Node(
@@ -150,7 +148,6 @@ def _publish_template(template: str, crop_reference, output_dir: str) -> str:
     dest = od / "T_template0.nii.gz"
 
     ref = crop_reference[0] if isinstance(crop_reference, (list, tuple)) else crop_reference
-    # Identity reslice onto the crop grid (shared world coords -> lossless).
     proc = subprocess.run(
         ["antsApplyTransforms", "-d", "3", "-i", str(template), "-r", str(ref),
          "-o", str(dest), "-n", "Linear"],
@@ -158,7 +155,7 @@ def _publish_template(template: str, crop_reference, output_dir: str) -> str:
     )
     if proc.returncode != 0:
         tail = "\n".join((proc.stderr or "").splitlines()[-20:]) or "<empty>"
-        raise RuntimeError(f"publishing SST onto crop grid failed:\n{tail}")
+        raise RuntimeError(f"resampling the template to the tongue crop failed:\n{tail}")
 
     check_finite_nonempty(np.asarray(nib.load(str(dest)).get_fdata()), "SST template")
     return str(dest)

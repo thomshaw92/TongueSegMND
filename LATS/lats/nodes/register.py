@@ -1,4 +1,4 @@
-"""SST <-> timepoint registration (fixed = SST) and label propagation."""
+"""Register the template to each session (template fixed) and warp the labels."""
 from __future__ import annotations
 
 from nipype.interfaces.utility import Function
@@ -16,7 +16,7 @@ def _register_timepoint(
     threads: int,
     output_dir: str,
 ) -> tuple[str, str, str, str]:
-    """Return (affine, warp, inverse_warp, prefix); warps are empty if linear-only."""
+    """Return (affine, warp, inverse warp, prefix). The warps are empty for a linear registration."""
     import os
     import subprocess
     from pathlib import Path as _P
@@ -70,7 +70,7 @@ def _warp_labels_to_timepoint(
     native_affine: str,
     output_dir: str,
 ) -> str:
-    """Warp SST-space labels to a session's native space in one resampling."""
+    """Warp template labels to the native space of a session in one step."""
     import subprocess
     from pathlib import Path as _P
 
@@ -102,7 +102,6 @@ def _warp_labels_to_timepoint(
 
 
 def build_register(config: LatsConfig) -> pe.MapNode:
-    """SST -> each cropped session. Caller wires ``sst`` and ``timepoint_image``."""
     node = pe.MapNode(
         Function(
             input_names=[
@@ -124,7 +123,6 @@ def build_register(config: LatsConfig) -> pe.MapNode:
 
 def build_warp_labels(config: LatsConfig, name: str = "warp_labels",
                       output_dir: str | None = None) -> pe.MapNode:
-    """Warp SST labels onto each session's native image grid."""
     node = pe.MapNode(
         Function(
             input_names=[

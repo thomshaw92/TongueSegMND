@@ -6,28 +6,28 @@ usage() {
   cat <<'EOF'
 Usage: lats_make_lists.sh -b BIDS_DIR [options]
 
-Find one image per session in a BIDS dataset and write the run lists that
-lats_submit.sh submits:
+Find one image per session in a BIDS dataset and write the lists of runs for
+lats_submit.sh:
   longitudinal.tsv     one LATS run per subject over all their sessions
   cross-sectional.tsv  one single-session LATS run per subject
-  excluded.tsv         subjects and sessions left out, with the reason
-  summary.txt          counts and the command that made the lists
+  excluded.tsv         subjects and sessions left out, and why
+  summary.txt          counts, and the command for these lists
 
 Required:
   -b, --bids DIR              BIDS dataset root
 
 Options:
-  -o, --out DIR               where to write the lists (default: ./lats_lists)
-  -d, --derivatives DIR       LATS output root (default: BIDS_DIR/derivatives/lats);
-                              runs go to DIR/longitudinal/sub-X and
-                              DIR/cross-sectional/sub-X_ses-Y
+  -o, --out DIR               folder for the lists (default: ./lats_lists)
+  -d, --derivatives DIR       folder for the LATS runs, in DIR/longitudinal/sub-X
+                              and DIR/cross-sectional/sub-X_ses-Y
+                              (default: BIDS_DIR/derivatives/lats)
   -s, --suffix STR            image suffix (default: T1w)
   -e, --ext STR               image extension (default: .nii.gz)
       --acq LABEL             only images with acq-LABEL
       --rec LABEL             only images with rec-LABEL
       --run LABEL             only images with run-LABEL
-      --multi MODE            when a session has more than one matching image:
-                              skip (default; listed in excluded.tsv), first or
+      --multi MODE            sessions with more than one matching image:
+                              skip (default, listed in excluded.tsv), first or
                               last (in natural sort order of the file names)
   -p, --participant-label L   only these subjects, comma separated, with or
                               without "sub-" (repeatable)
@@ -37,20 +37,20 @@ Options:
       --min-sessions N        sessions needed for a longitudinal run (default: 2)
       --max-sessions N        use at most the first N sessions (default: all)
       --cross MODE            which subjects get a cross-sectional run:
-                              single (default) those with fewer than
-                                --min-sessions sessions,
-                              all     every subject, longitudinal ones too,
-                              none    no cross-sectional runs
+                              single (default): with fewer than --min-sessions
+                              all: every subject, longitudinal ones too
+                              none: no cross-sectional runs
       --cross-session LABEL   session used for cross-sectional runs (default: 01)
-      --skip-done             leave out finished runs (the run folder has its *_flags.json)
-                              (with --qa: whose qa_applied.json matches the QA labels)
-      --qa DIR                QA mode: list only runs with corrected template labels in DIR
-                              (the QA app's derivatives/lats-qa), for lats_submit.sh --qa
+      --skip-done             leave out finished runs (with a *_flags.json). With --qa:
+                              leave out runs with these QA labels already applied, or
+                              with an unchanged template
+      --qa DIR                list only runs with corrected template labels in DIR (the QA
+                              app's derivatives/lats-qa), for lats_submit.sh --qa
   -h, --help                  show this help
 
 List format: tab separated, one run per line, no header:
   run_id  kind  output_dir  image_1  [image_2 ...]
-Images are in session order (natural sort of the ses- labels).
+Images are in session order (natural sort order of the ses- labels).
 EOF
 }
 
@@ -131,6 +131,8 @@ qa_labels() {
 qa_included() { local j=${1%.nii.gz}.json; [ -f "$j" ] && grep -q '"status": "done"' "$j" && grep -q '"decision": "include"' "$j"; }
 qa_applied() {
   local j=${2%.nii.gz}.json
+  # template included unchanged, nothing to apply
+  [ -e "$1/details/qa_applied.json" ] || { grep -q '"unchanged": true' "$j" 2>/dev/null; return; }
   grep -q "\"sha256\": \"$(sha256 "$2")\"" "$1/details/qa_applied.json" 2>/dev/null || return 1
   if [ -f "$j" ]; then grep -q "\"sidecar_sha256\": \"$(sha256 "$j")\"" "$1/details/qa_applied.json"
   else grep -q '"sidecar_sha256": null' "$1/details/qa_applied.json"; fi
@@ -142,8 +144,8 @@ same_inputs() {
   shift
   [ ! -f "$d/inputs.txt" ] || [ "$(cat "$d/inputs.txt")" = "$(printf '%s\n' "$@")" ] && return
   if [ -e "$d/details/qa_applied.json" ] || [ -e "$d/details/pre_qa" ]; then
-    echo "sessions changed in a run that has been through QA, which LATS does not overwrite: move $d aside, rerun, and redo its QA" >&2
-  else echo "sessions changed: resubmit just this line (--tasks) with --overwrite added to the LATS options after --: $d" >&2; fi
+    echo "sessions changed in a run that has been through QA: move $d away, run LATS again and redo the QA" >&2
+  else echo "sessions changed: resubmit just this line (--tasks) with --overwrite after --: $d" >&2; fi
   return 1
 }
 
@@ -202,7 +204,7 @@ for d in "${subs[@]}"; do
     if [ ${#cands[@]} -gt 1 ]; then
       mapfile -t cands < <(printf '%s\n' "${cands[@]}" | sort -V)
       case $multi in
-        skip) excl "$sub" "$ses" "${#cands[@]} matching images; choose with --acq, --rec, --run or --multi"; continue ;;
+        skip) excl "$sub" "$ses" "${#cands[@]} matching images, choose with --acq, --rec, --run or --multi"; continue ;;
         last) cands=("${cands[${#cands[@]}-1]}") ;;
       esac
     fi
@@ -252,12 +254,12 @@ done
   echo
   echo "bids: $bids"
   echo "derivatives: $deriv"
-  echo "image: anat/sub-X_ses-Y*_${suffix}${ext}${acq:+, acq-$acq}${rec:+, rec-$rec}${run:+, run-$run}; --multi $multi"
+  echo "image: anat/sub-X_ses-Y*_${suffix}${ext}${acq:+, acq-$acq}${rec:+, rec-$rec}${run:+, run-$run}, --multi $multi"
   echo "subjects considered: $n_sub"
   echo "longitudinal runs: $n_long"
   for k in $(printf '%s\n' "${!per_n[@]}" | sort -n); do echo "  with $k sessions: ${per_n[$k]}"; done
   echo "cross-sectional runs (ses-$cross_ses, --cross $cross): $n_cross"
-  [ -z "$qa" ] || echo "QA mode: $qa; runs without included QA labels left out: $n_noqa"
+  [ -z "$qa" ] || echo "QA labels: $qa, runs without included QA labels left out: $n_noqa"
   [ "$skip_done" = 0 ] || echo "already done, left out: $n_done"
   echo "excluded.tsv entries: $n_excl"
   echo "lists in: $(cd "$out" && pwd -P)"

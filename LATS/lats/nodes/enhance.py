@@ -1,4 +1,4 @@
-"""Tongue-local enhancement of the crop and the native QC image."""
+"""N4, denoising and resampling of the crop and of the native image for QC."""
 from __future__ import annotations
 
 from nipype.interfaces.utility import Function
@@ -30,8 +30,6 @@ def _resample_iso(inp, out, iso_mm, env, nearest=False):
           f"{iso_mm}x{iso_mm}x{iso_mm}", "0", "1" if nearest else "0"],
          "ResampleImage(isotropic)", env)
 
-
-# enhance_crop: tongue-local N4 + denoise + isotropic, on the crop
 
 def _enhance_crop_one(cropped, timepoint_idx, do_n4, do_denoise, iso_mm,
                       threads, output_dir) -> str:
@@ -84,11 +82,9 @@ def build_enhance_crop(config: LatsConfig) -> pe.MapNode:
     return node
 
 
-# native_qc_image: whole native image re-preprocessed for QC
-
 def _native_qc_one(image, warped_labels, timepoint_idx, do_n4, do_denoise,
                    iso_mm, threads, output_dir, work_dir) -> tuple[str, str]:
-    """Return (qc_image, qc_labels); intermediates go to ``work_dir``."""
+    """Return (image, labels)."""
     import os
     from pathlib import Path as _P
 
@@ -105,7 +101,7 @@ def _native_qc_one(image, warped_labels, timepoint_idx, do_n4, do_denoise,
     env = dict(os.environ); env["ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS"] = str(threads)
 
     current = str(image)
-    if do_n4:                                   # whole-image N4 (global shading)
+    if do_n4:
         out = wd / f"{tag}_qcN4.nii.gz"
         _n4(current, out, env, shrink="4", conv="[50x50x50x50,1e-7]", bspline="[200]")
         current = str(out)
@@ -114,7 +110,7 @@ def _native_qc_one(image, warped_labels, timepoint_idx, do_n4, do_denoise,
         _run(["DenoiseImage", "-d", "3", "-i", current, "-o", str(out), "-n", "Rician"],
              "DenoiseImage", env)
         current = str(out)
-    if do_n4:                                   # tongue-masked LOCAL N4
+    if do_n4:
         seg = nib.load(str(warped_labels))
         m = ndimage.binary_dilation(np.asarray(seg.get_fdata()) > 0, iterations=5)
         maskp = wd / f"{tag}_tonguemask.nii.gz"
@@ -129,7 +125,6 @@ def _native_qc_one(image, warped_labels, timepoint_idx, do_n4, do_denoise,
     else:
         import shutil; shutil.copy(current, qc_image)
 
-    # Resample the native labels onto the (possibly isotropic) QC grid.
     qc_labels = od / f"{tag}_qc_labels.nii.gz"
     _run(["antsApplyTransforms", "-d", "3", "-i", str(warped_labels),
           "-r", str(qc_image), "-o", str(qc_labels), "-n", "GenericLabel"],

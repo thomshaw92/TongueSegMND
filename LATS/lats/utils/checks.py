@@ -1,25 +1,24 @@
-"""Sanity checks: ``check_*`` raise CheckError; ``warn_*`` return warnings."""
+"""Checks on images, labels and registrations. check_* raise CheckError, warn_* return warnings."""
 from __future__ import annotations
 
 from pathlib import Path
 
 import numpy as np
 
-# Plausible whole-tongue volume envelope (mm^3).
+# plausible tongue volume (mm3)
 TONGUE_VOLUME_MIN_MM3 = 15_000.0
 TONGUE_VOLUME_MAX_MM3 = 200_000.0
 
-# Registration affines with |det| outside this band are treated as collapsed.
+# limits of |det| for a registration that worked
 AFFINE_DET_MIN = 0.40
 AFFINE_DET_MAX = 2.50
 
 
 class CheckError(RuntimeError):
-    """A hard sanity-check failure."""
+    """A failed check that stops the run."""
 
 
 def load_checked(path):
-    """Load a NIfTI and assert it is readable and 3D."""
     import nibabel as nib
 
     p = Path(path)
@@ -28,7 +27,7 @@ def load_checked(path):
     try:
         img = nib.load(str(p))
         _ = img.shape
-    except Exception as exc:  # noqa: BLE001 - surface any nibabel failure
+    except Exception as exc:  # noqa: BLE001
         raise CheckError(f"cannot read NIfTI {p}: {exc}") from exc
     if len(img.shape) != 3:
         raise CheckError(f"expected a 3D image, got shape {img.shape} for {p}")
@@ -36,7 +35,6 @@ def load_checked(path):
 
 
 def check_affine_nondegenerate(affine: np.ndarray, name: str) -> None:
-    """Raise if the affine is singular or wildly anisotropically scaled."""
     m = np.asarray(affine)[:3, :3]
     det = float(np.linalg.det(m))
     if not np.isfinite(det) or abs(det) < 1e-6:
@@ -46,39 +44,37 @@ def check_affine_nondegenerate(affine: np.ndarray, name: str) -> None:
     if cond > 20.0:
         raise CheckError(
             f"{name}: affine is extremely anisotropic (condition number "
-            f"{cond:.1f}); registration has likely collapsed"
+            f"{cond:.1f}), the registration has probably collapsed"
         )
 
 
 def affine_det(mat_path) -> float:
-    """``|det|`` of the linear part of an ANTs ``.mat`` affine."""
+    """|det| of an ANTs .mat affine."""
     import scipy.io as sio
 
     m = sio.loadmat(mat_path)
-    # Key is AffineTransform_<float|double>_3_3 or a MatrixOffset variant.
     key = next((k for k in m if "Transform" in k and k.endswith("_3_3")), None)
     if key is None:
         raise CheckError(f"no affine transform found in {mat_path} "
                          f"(keys: {[k for k in m if not k.startswith('__')]})")
-    # ANTs stores this as a (12,1) column: 9 matrix entries then 3 translation.
+    # 9 matrix values, then 3 for the translation
     A = np.asarray(m[key]).ravel()[:9].reshape(3, 3)
     return float(abs(np.linalg.det(A)))
 
 
 def check_registration_affine(affine_mat: str, name: str) -> float:
-    """Check an ANTs .mat's volumetric scale is physiological; return its |det|."""
+    """Return |det| of a registration, or raise if the scale is not plausible."""
     det = affine_det(affine_mat)
     if not (AFFINE_DET_MIN <= det <= AFFINE_DET_MAX):
         raise CheckError(
-            f"{name}: registration scale |det|={det:.3f} is outside the "
-            f"physiological band [{AFFINE_DET_MIN}, {AFFINE_DET_MAX}]; the "
-            f"transform has likely collapsed. Check the input and modality."
+            f"{name}: registration scale |det|={det:.3f} is not between "
+            f"{AFFINE_DET_MIN} and {AFFINE_DET_MAX}, the registration has "
+            f"probably collapsed. Check the image and --modality"
         )
     return det
 
 
 def check_finite_nonempty(data: np.ndarray, name: str) -> None:
-    """Raise if an image is all-zero, or contains NaN/Inf."""
     if not np.isfinite(data).all():
         n_bad = int((~np.isfinite(data)).sum())
         raise CheckError(f"{name}: contains {n_bad} non-finite voxel(s) (NaN/Inf)")
@@ -87,7 +83,7 @@ def check_finite_nonempty(data: np.ndarray, name: str) -> None:
 
 
 def check_labels(data: np.ndarray, name: str) -> None:
-    """Raise if a label map has values outside 0-4 or is empty."""
+    """Raise if a label map is empty or has values outside 0 to 4."""
     vals = set(int(v) for v in np.unique(np.rint(data)))
     unexpected = vals - {0, 1, 2, 3, 4}
     if unexpected:
@@ -97,7 +93,6 @@ def check_labels(data: np.ndarray, name: str) -> None:
 
 
 def warn_tongue_volume(data: np.ndarray, zooms, name: str) -> list[str]:
-    """Warn if the whole-tongue volume is outside the plausible envelope."""
     vox = float(abs(np.prod(zooms[:3])))
     vol = float((np.rint(data) > 0).sum() * vox)
     out = []
@@ -109,7 +104,6 @@ def warn_tongue_volume(data: np.ndarray, zooms, name: str) -> list[str]:
 
 
 def warn_header_consistency(images: list) -> list[str]:
-    """Warn if sessions differ markedly in geometry."""
     import nibabel as nib
 
     out: list[str] = []
@@ -122,15 +116,15 @@ def warn_header_consistency(images: list) -> list[str]:
     if len(set(shapes)) > 1:
         out.append(f"sessions differ in matrix size: {shapes}")
     if len(set(zooms)) > 1:
-        out.append(f"sessions differ in voxel size: {zooms}, expected with "
-                   f"mixed protocols; preprocessing normalises to template")
+        out.append(f"sessions differ in voxel size: {zooms}. All are "
+                   f"resampled to the template")
     if len(set(ornts)) > 1:
         out.append(f"sessions differ in orientation: {ornts}")
     return out
 
 
 def preflight(image_paths: list) -> list[str]:
-    """Run all input-side checks. Raises on hard failures, returns warnings."""
+    """All checks on the input images."""
     for p in image_paths:
         img = load_checked(p)
         check_affine_nondegenerate(img.affine, f"input {Path(p).name}")

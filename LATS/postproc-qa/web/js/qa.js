@@ -1,11 +1,10 @@
 export const QA_DIR = ['derivatives', 'lats-qa'];
 export const LATS_DIR = ['derivatives', 'lats'];
-// Optional list of run folder names, one per line; when present only those runs (and their sessions) are shown, in that order.
+// Optional: run folder names to show, one per line, in this order.
 export const SCOPE_FILE = [...QA_DIR, 'qa_scope.txt'];
 const KINDS = ['longitudinal', 'cross-sectional'];
 
-// The folder holding the longitudinal/ and cross-sectional/ run folders: derivatives/lats, else the first found up to two
-// folders down, looking first in folders with fewer entries.
+// Folder with longitudinal/ and cross-sectional/: derivatives/lats, else up to two folders down, smallest folders first.
 export async function runsDir(list) {
   const holds = (entries) => entries.some(e => e.kind === 'directory' && KINDS.includes(e.name));
   if (holds(await list(LATS_DIR))) return LATS_DIR;
@@ -47,7 +46,7 @@ export const SCALES = {
 };
 
 export const TSV_COLUMNS = ['pass', 'item', 'sub', 'ses', 'status', 'decision', 'exclude_reason', 'dental_artefact', 'tongue_only',
-  'mri_quality', 'mri_disposition', 'seg_quality_final', 'seg_disposition', 'options_changed',
+  'mri_quality', 'mri_disposition', 'seg_quality_final', 'seg_disposition', 'unchanged',
   'touched_up', 'asymmetry_pct', 'midline_mode', 'midline_shift_mm', 'midline_yaw_deg', 'midline_roll_deg',
   'cap_coverage_pct', 'il_side_ratio', 'il_height_mm', 'gg_offset_mm', 'shape_flags',
   'labels', 'applied_sha256', 'labels_in_sha256', 'rater', 'updated', 'notes'];
@@ -55,13 +54,6 @@ export const TSV_COLUMNS = ['pass', 'item', 'sub', 'ses', 'status', 'decision', 
 export const LIKELY_EXCLUDE = { atlas_failed: 'atlas step failed' };
 export const likelyExclude = (flags) => (flags || []).map(f => LIKELY_EXCLUDE[f]).find(Boolean) || null;
 export const positionDiffers = (flags, tp) => (flags || []).includes(`position_tp${String(tp).padStart(2, '0')}`);
-
-// The app's settings for the fixes LATS made a run with (settings in its autofix.json); what the file lacks is left out.
-const FIXES = { sl_trim_layers: 'slTrim', il_trim_layers: 'ilTrim', trim_sd: 'trimSd', prob_cut: 'probCut', dark_sd: 'darkSd', side_shave: 'shave' };
-export function runSettings(made) {
-  const s = made || {}, out = Object.fromEntries(Object.keys(FIXES).filter(k => k in s).map(k => [FIXES[k], s[k]]));
-  return 'dark_on' in s ? { ...out, darkOnTemplate: s.dark_on === 'template' } : out;
-}
 
 const entities = (name) => name.replace(/\.nii(\.gz)?$/, '').split('_');
 
@@ -74,6 +66,9 @@ export function templateLabelsName(sub, ses) {
   return [sub, ses, 'space-sst', 'desc-qa', 'dseg'].filter(Boolean).join('_') + '.nii.gz';
 }
 
+// Included without changes: no re-apply needed.
+export const asLats = (t, r) => !t.reapplied && r.status === 'done' && r.decision === 'include' && !!r.unchanged;
+
 export const sidecarName = (labels) => labels.replace(/\.nii\.gz$/, '.json');
 
 export function sesOf(imageName) {
@@ -81,11 +76,11 @@ export function sesOf(imageName) {
   return m ? m[1] : null;
 }
 
-// sha256(parts) gives a file's hex digest, or null if it is missing; readText(parts) a file's text, or null.
+// sha256 and readText return null for a missing file.
 export async function discover(list, readJson, sha256, readText = async () => null) {
   const items = [], dir = await runsDir(list);
   const exists = async (parts) => (await list(parts.slice(0, -1))).some(e => e.kind === 'file' && e.name === parts.at(-1));
-  // A session's image: BIDS under the folder, else the longest tail of the path LATS recorded that exists under it.
+  // BIDS path of a session's image, else the longest tail of the recorded path that exists here.
   const findImage = async (bids, recorded) => {
     if (await exists(bids)) return bids;
     const p = String(recorded || '').split('/').filter(Boolean);
@@ -107,16 +102,17 @@ export async function discover(list, readJson, sha256, readText = async () => nu
       const labels = templateLabelsName(sub, ses);
       const flagsName = top.find(n => n.endsWith('_flags.json'));
       const flags = flagsName ? [...base, flagsName] : null;
-      // Sessions open only while qa_applied.json matches the QA labels and record on disk.
+      // After a re-apply, sessions open only if LATS applied the QA labels and record now on disk.
       const done = await readJson([...det, 'qa_applied.json']);
       const applied = !!done && done.sha256 === await sha256([...qaFolder, labels])
         && done.sidecar_sha256 === await sha256([...qaFolder, sidecarName(labels)]);
       const appliedSha = applied ? `${done.sha256} ${done.sidecar_sha256}` : null;
+      const fixed = inSst('sst_seg_autofix.nii.gz'), unfixed = [...det, 'sst', seg];
       const template = { pass: 'template', id: run, sub, ses: ses || null, image: [...base, image], flags,
-        prob: inSst('sst_seg_tongue_prob.nii.gz'), fixImage: inSst('T_template0_tongueN4.nii.gz'), labelsIn: [...det, 'sst', seg],
-        auto: inSst('sst_seg_autofix.nii.gz'), madeWith: inSst('autofix.json'),   // the labels LATS fixed, and their settings
-        edited: done && !applied ? inSst('qa_labels.nii.gz') : null,   // labels applied to the run from elsewhere
-        midline: pre.includes('midline.json') ? [...det, 'pre_qa', 'midline.json'] : inSst('midline.json'),
+        labelsIn: fixed || unfixed, unfixed: fixed && unfixed,   // labels after and before the fixes
+        reapplied: !!done,   // QA labels applied before
+        edited: done && !applied ? inSst('qa_labels.nii.gz') : null,   // applied labels that are not in lats-qa
+        midline: [inSst('midline.json'), pre.includes('midline.json') && [...det, 'pre_qa', 'midline.json']].filter(Boolean),
         qaFolder, labels, sidecar: sidecarName(labels), sessions: [] };
       items.push(template);
       const runInfo = await readJson([...det, 'lats_run.json']);
@@ -132,7 +128,7 @@ export async function discover(list, readJson, sha256, readText = async () => nu
         const labelsIn = [...base, labelsFile];
         const image = await findImage([sub, sesOf(imageName) || named, 'anat', imageName], tp.image);
         const session = { pass: 'session', id: `${sub}_${named}${single ? '_single' : ''}`, sub, ses: named, tp: tp.index, image,
-          labelsIn, midline: null, flags, qaFolder: [...QA_DIR, sub, named, 'anat'], labels: sLabels, sidecar: sidecarName(sLabels),
+          labelsIn, midline: [], flags, qaFolder: [...QA_DIR, sub, named, 'anat'], labels: sLabels, sidecar: sidecarName(sLabels),
           applied, appliedSha, labelsInSha: applied ? await sha256(labelsIn) : null };
         items.push(session);
         template.sessions.push(session);
@@ -142,8 +138,7 @@ export async function discover(list, readJson, sha256, readText = async () => nu
   return items;
 }
 
-// A template's hashes are read when needed (each template image is megabytes): when it is opened, or at the start for
-// runs already rated. Undefined means not read yet; null means the file could not be read.
+// Hash the files of a template when first needed. undefined: not read yet. null: unreadable.
 export async function hashTemplate(t, sha256) {
   if (t.templateSha === undefined) [t.templateSha, t.labelsInSha] = [await sha256(t.image), await sha256(t.labelsIn)];
   return t;
@@ -152,8 +147,8 @@ export async function hashTemplate(t, sha256) {
 export function newRecord(item) {
   return { pass: item.pass, item: item.id, sub: item.sub, ses: item.ses, image: item.image.join('/'),
     labels_in: item.labelsIn.join('/'), status: 'to do', decision: null, exclude_reason: null, dental_artefact: false, tongue_only: false,
-    mri_quality: null, seg_quality_final: null, options_changed: null, touched_up: false,
-    steps: null, midline: null, asymmetry_pct: null, labels: null, applied_sha256: null, labels_in_sha256: null, template_sha256: null,
+    mri_quality: null, seg_quality_final: null, unchanged: null, touched_up: false,
+    midline: null, asymmetry_pct: null, labels: null, applied_sha256: null, labels_in_sha256: null, template_sha256: null,
     notes: '', rater: null, updated: null, history: [] };
 }
 

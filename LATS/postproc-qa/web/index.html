@@ -46,89 +46,39 @@
         <div class="row"><button class="toExclude">Exclude (template unusable)</button></div>
       </div>
 
-      <div class="stepbody" data-step="surface">
-        <div id="darkPrompt" class="anchor flag" hidden><span id="darkShareV"></span>% of the tongue is in thick dark areas at its edge, 2 SD
-          below the tongue's median on the template. Apply the dark cut measured on the template?
-          <div class="row"><button id="darkYes3">Yes, 3 SD</button><button id="darkYes2">Yes, 2 SD</button><button id="darkNo">No</button></div></div>
-        <div class="ctlrow"><b>Move the segmentation</b><button class="info small" data-info="move">i</button></div>
-        <div class="sub-ctrl">right (+) or left (-) <input type="range" id="mvX" min="-5" max="5" step="1" value="0"> <span id="mvXV">0</span> mm</div>
-        <div class="sub-ctrl">forward (+) or back (-) <input type="range" id="mvY" min="-5" max="5" step="1" value="0"> <span id="mvYV">0</span> mm</div>
-        <div class="sub-ctrl">up (+) or down (-) <input type="range" id="mvZ" min="-5" max="5" step="1" value="0"> <span id="mvZV">0</span> mm</div>
-        <div class="dials">
-          <div class="dial" data-for="mvPitch" data-sign="-1"><svg viewBox="-40 -40 80 80"><circle r="34"></circle><g><line y1="-34" y2="34"></line><circle class="knob" cy="-34" r="6"></circle></g></svg>
-            <div>pitch, sagittal: <span id="mvPitchV">0</span> deg</div></div>
-          <div class="dial" data-for="mvYaw" data-sign="-1"><svg viewBox="-40 -40 80 80"><circle r="34"></circle><g><line y1="-34" y2="34"></line><circle class="knob" cy="-34" r="6"></circle></g></svg>
-            <div>yaw, axial: <span id="mvYawV">0</span> deg</div></div>
-          <div class="dial" data-for="mvRoll"><svg viewBox="-40 -40 80 80"><circle r="34"></circle><g><line y1="-34" y2="34"></line><circle class="knob" cy="-34" r="6"></circle></g></svg>
-            <div>roll, coronal: <span id="mvRollV">0</span> deg</div></div>
-        </div>
-        <input type="range" id="mvPitch" min="-10" max="10" step="1" value="0" hidden>
-        <input type="range" id="mvYaw" min="-10" max="10" step="1" value="0" hidden>
-        <input type="range" id="mvRoll" min="-10" max="10" step="1" value="0" hidden>
-        <div class="row"><button id="mvReset">Reset move</button></div>
-        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="slCap"> Keep superior longitudinal as a cap over the whole dorsum</label><button class="info small" data-info="cap">i</button></div>
-        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="thin"> Thin superior longitudinal</label><button class="info small" data-info="thin">i</button></div>
-        <div class="sub-ctrl">keep <input type="range" id="keepFrac" min="0.5" max="1" step="0.01" value="0.9"> <span id="keepFracV">0.9</span></div>
-        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="inferiorClip"> Clip superior longitudinal below vertical</label><button class="info small" data-info="clip">i</button></div>
-        <div class="sub-ctrl">trim superior longitudinal, layers <input type="range" id="slTrim" min="0" max="6" step="1" value="2"> <span id="slTrimV">2</span><button class="info small" data-info="trims">i</button></div>
-        <div class="sub-ctrl">trim inferior longitudinal, layers <input type="range" id="ilTrim" min="0" max="6" step="1" value="3"> <span id="ilTrimV">3</span></div>
-        <div class="sub-ctrl">band, robust SD <input type="range" id="trimSd" min="1" max="3" step="0.25" value="2"> <span id="trimSdV">2</span></div>
-        <div class="sub-ctrl">dark cut, robust SD (0 off) <input type="range" id="darkSd" min="0" max="5" step="0.5" value="3"> <span id="darkSdV">3</span><button class="info small" data-info="dark">i</button></div>
-        <div class="sub-ctrl"><label class="ctl"><input type="checkbox" id="darkOnTemplate"> dark cut measured on the template itself</label></div>
-        <div class="sub-ctrl">confidence cut (0 off) <input type="range" id="probCut" min="0" max="0.99" step="0.01" value="0.99"> <span id="probCutV">0.99</span><button class="info small" data-info="prob">i</button></div>
-      </div>
-
-      <div class="stepbody" data-step="smooth">
-        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="followDorsum"> Follow the dorsum</label><button class="info small" data-info="follow">i</button></div>
-        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="order"> Inferior longitudinal kept low</label><button class="info small" data-info="order">i</button></div>
-        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="genio"> Genioglossus rules (not at the side or top, not far forward)</label><button class="info small" data-info="genio">i</button></div>
-        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="shave"> Shave side (outer voxel of vertical and superior longitudinal)</label><button class="info small" data-info="shave">i</button></div>
-        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="clean"> Clean (drop unconnected components, keep one tongue)</label><button class="info small" data-info="clean">i</button></div>
-        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="mirror"> Mirror cut (vertical with no mirror partner; one-sided errors only)</label><button class="info small" data-info="mirror">i</button></div>
-        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="smooth"> Smooth</label><button class="info small" data-info="smooth">i</button></div>
-        <div class="sub-ctrl">sigma, mm <input type="range" id="sigma" min="0.5" max="3" step="0.25" value="2"> <span id="sigmaV">2</span></div>
-        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="slLayer"> Even superior longitudinal layer under the dorsum</label><button class="info small" data-info="layer">i</button></div>
-        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="muscleSmooth"> Smooth the boundaries between muscles</label><button class="info small" data-info="muscleSmooth">i</button></div>
-        <div class="sub-ctrl">sigma, mm <input type="range" id="muscleSigma" min="0.5" max="2" step="0.25" value="1"> <span id="muscleSigmaV">1</span></div>
-        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="genioGap"> Genioglossus only under vertical (4 mm from superior longitudinal)</label><button class="info small" data-info="genioGap">i</button></div>
-        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="unhook"> Vertical not hooked under genioglossus</label><button class="info small" data-info="unhook">i</button></div>
-        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="onePiece"> Each muscle in one piece</label><button class="info small" data-info="onePiece">i</button></div>
-      </div>
-
-      <div class="stepbody" data-step="midline">
-        <div class="sub-ctrl">from <select id="midlineMode">
-          <option value="lats" disabled>LATS mirror plane</option>
-          <option value="gg">genioglossus centroid</option>
-          <option value="tilt">tilted to tongue shape</option>
-        </select></div>
-        <div class="sub-ctrl">shift <input type="range" id="mlShift" min="-10" max="10" step="0.5" value="0"> <span id="mlShiftV">0</span> mm</div>
-        <div class="dials">
-          <div class="dial" data-for="mlYaw" data-sign="-1"><svg viewBox="-40 -40 80 80"><circle r="34"></circle><g><line y1="-34" y2="34"></line><circle class="knob" cy="-34" r="6"></circle></g></svg>
-            <div>yaw, axial view: <span id="mlYawV">0</span> deg</div></div>
-          <div class="dial" data-for="mlRoll"><svg viewBox="-40 -40 80 80"><circle r="34"></circle><g><line y1="-34" y2="34"></line><circle class="knob" cy="-34" r="6"></circle></g></svg>
-            <div>roll, coronal view: <span id="mlRollV">0</span> deg</div></div>
-          <button class="info small" data-info="midline">i</button>
-        </div>
-        <input type="range" id="mlYaw" min="-20" max="20" step="1" value="0" hidden>
-        <input type="range" id="mlRoll" min="-20" max="20" step="1" value="0" hidden>
-        <div class="row"><button id="mlReset">Reset midline</button></div>
-      </div>
-
       <div class="stepbody" data-step="decide">
         <div class="grades"><button data-g="1">1</button><button data-g="2">2</button><button data-g="3">3</button><button data-g="4">4</button><button data-g="5">5</button></div>
         <p class="anchor" data-anchor="seg_final"></p>
         <p id="flagNote" class="anchor"></p>
+        <details id="midlineFold"><summary>Midline</summary>
+          <div class="sub-ctrl">from <select id="midlineMode">
+            <option value="lats" disabled>LATS mirror plane</option>
+            <option value="gg">genioglossus centroid</option>
+            <option value="tilt">tilted to tongue shape</option>
+          </select></div>
+          <div class="sub-ctrl">shift <input type="range" id="mlShift" min="-10" max="10" step="0.5" value="0"> <span id="mlShiftV">0</span> mm</div>
+          <div class="dials">
+            <div class="dial" data-for="mlYaw" data-sign="-1"><svg viewBox="-40 -40 80 80"><circle r="34"></circle><g><line y1="-34" y2="34"></line><circle class="knob" cy="-34" r="6"></circle></g></svg>
+              <div>yaw, axial view: <span id="mlYawV">0</span> deg</div></div>
+            <div class="dial" data-for="mlRoll"><svg viewBox="-40 -40 80 80"><circle r="34"></circle><g><line y1="-34" y2="34"></line><circle class="knob" cy="-34" r="6"></circle></g></svg>
+              <div>roll, coronal view: <span id="mlRollV">0</span> deg</div></div>
+            <button class="info small" data-info="midline">i</button>
+          </div>
+          <input type="range" id="mlYaw" min="-20" max="20" step="1" value="0" hidden>
+          <input type="range" id="mlRoll" min="-20" max="20" step="1" value="0" hidden>
+          <div class="row"><button id="mlReset">Reset midline</button></div>
+        </details>
         <div class="ctlrow"><label class="ctl"><input type="checkbox" id="dental"> Filling or dental work causing artefact</label></div>
-        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="tongueOnly"> Use the whole tongue only: the outline is right, the muscle labels are not</label></div>
+        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="tongueOnly"> Use the whole tongue only (outline right, muscle labels wrong)</label></div>
         <div class="row"><button id="include" class="primary">Include: save labels and go to next (S)</button></div>
-        <div class="row"><button id="editHere">Edit here (E)</button><button id="keepLargest">Keep largest piece</button><button id="touchUp">Touch up in ITK-SNAP</button><button id="exclude">Exclude</button></div>
-        <div class="row" id="fixRow"><button id="needsFix">Needs a fix: save what is wrong and go to next</button></div>
+        <div class="row"><button id="editHere">Edit here (E)</button><button id="exclude">Exclude</button></div>
+        <div class="row" id="fixRow"><button id="needsFix">Needs a fix: save labels and note, go to next</button></div>
         <div id="editPanel" hidden>
           <div class="row tools"><button data-tool="nav">Navigate (N)</button><button data-tool="paint">Paint (P)</button><button data-tool="erase">Erase (X)</button><button data-tool="erode">Erode</button><button data-tool="dilate">Dilate</button><button data-tool="fill">Artefact fill (F)</button><button class="info small" data-info="tools">i</button></div>
           <div class="row muscles" id="muscles"><button data-k="1" style="--c:230,38,38">1 vertical</button><button data-k="2" style="--c:38,204,64">2 sup-long</button><button data-k="3" style="--c:51,115,242">3 inf-long</button><button data-k="4" style="--c:250,204,26">4 genioglossus</button></div>
           <div class="sub-ctrl">brush <input type="range" id="brush" class="big" min="1" max="11" step="2" value="3"> <span id="brushV">3</span> voxels</div>
           <div class="sub-ctrl">artefact fill radius <input type="range" id="fillR" class="big" min="4" max="20" step="1" value="6"> <span id="fillRV">6</span> mm</div>
-          <div class="row"><button id="editUndo">Undo stroke (Z)</button></div>
+          <div class="row"><button id="editUndo">Undo stroke (Z)</button><button id="keepLargest">Keep largest piece</button><button id="touchUp">Touch up in ITK-SNAP</button></div>
         </div>
         <div id="touchPanel" hidden>
           <label class="ctl">This BIDS folder's full path <input id="rootPath" placeholder="/path/to/bids"></label>
@@ -151,7 +101,7 @@
       <div class="cardhead"><h3>Inferior longitudinal, by piece</h3><button class="info small" data-info="outline">i</button></div>
       <div id="outlines" class="outlines"></div>
     </div>
-    <textarea id="notes" rows="3" placeholder="Notes, or what is wrong (use the piece numbers: remove piece 3, join 1 and 2). No names or dates."></textarea>
+    <textarea id="notes" rows="3" placeholder="Notes, for example: remove piece 3, join 1 and 2. No names or dates."></textarea>
     <div class="card">
       <div class="cardhead"><h3 id="qcTitle">QC</h3><button class="info small" data-info="qc">i</button></div>
       <table class="qc">
@@ -184,8 +134,8 @@
 
 <footer><p>Keys: 1 to 5 rate, Enter next step, H segmentation on/off, B before/after the fixes, S save, [ and ] previous and next,
 + and - one slice in the view under the mouse.
-Editing: E opens the tools, N navigate, P paint, X erase, 1 to 4 choose the muscle, Z, Cmd+Z or Ctrl+Z undo.
-Everything runs in your browser; files stay on this machine. Needs Chrome or Edge.</p></footer>
+Editing: E tools, N navigate, P paint, X erase, F artefact fill, 1 to 4 muscle, Z, Cmd+Z or Ctrl+Z undo.
+Files stay on this machine. Needs Chrome or Edge.</p></footer>
 
 <script type="module" src="js/app.js"></script>
 </body>

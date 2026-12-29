@@ -1,4 +1,3 @@
-"""Tests for the sanity-check layer."""
 from __future__ import annotations
 
 import nibabel as nib
@@ -29,13 +28,13 @@ def test_load_checked_rejects_4d(tmp_path):
 
 def test_degenerate_affine_is_caught():
     aff = np.eye(4)
-    aff[2, 2] = 1e-9                       # near-singular
+    aff[2, 2] = 1e-9
     with pytest.raises(CheckError, match="singular"):
         checks.check_affine_nondegenerate(aff, "test")
 
 
 def test_anisotropic_affine_is_caught():
-    aff = np.diag([1.0, 1.0, 0.02, 1.0])   # condition number 50
+    aff = np.diag([1.0, 1.0, 0.02, 1.0])  # condition number 50
     with pytest.raises(CheckError, match="anisotropic"):
         checks.check_affine_nondegenerate(aff, "test")
 
@@ -43,15 +42,14 @@ def test_anisotropic_affine_is_caught():
 def test_registration_affine_scale_band(tmp_path):
     import scipy.io as sio
 
-    # A collapsed affine (det ~0.31), below the physiological band.
-    A = np.diag([1.154, 0.736, 0.367])     # det ~0.31
+    A = np.diag([1.154, 0.736, 0.367])  # det about 0.31
     p = tmp_path / "bad.mat"
     sio.savemat(p, {"AffineTransform_double_3_3":
                     np.r_[A.ravel(), [0, 0, 0]].reshape(12, 1)})
     with pytest.raises(CheckError, match="collapsed"):
         checks.check_registration_affine(str(p), "atlas->head")
 
-    A2 = np.eye(3)                          # det 1.0, fine
+    A2 = np.eye(3)
     p2 = tmp_path / "ok.mat"
     sio.savemat(p2, {"AffineTransform_double_3_3":
                      np.r_[A2.ravel(), [0, 0, 0]].reshape(12, 1)})
@@ -63,7 +61,7 @@ def test_finite_nonempty():
         checks.check_finite_nonempty(np.array([1.0, np.nan, 2.0]), "x")
     with pytest.raises(CheckError, match="entirely zero"):
         checks.check_finite_nonempty(np.zeros((3, 3)), "x")
-    checks.check_finite_nonempty(np.ones((3, 3)), "x")   # ok
+    checks.check_finite_nonempty(np.ones((3, 3)), "x")
 
 
 def test_check_labels():
@@ -71,13 +69,13 @@ def test_check_labels():
         checks.check_labels(np.array([0, 1, 7]), "seg")
     with pytest.raises(CheckError, match="empty"):
         checks.check_labels(np.zeros(5), "seg")
-    checks.check_labels(np.array([0, 1, 2, 3, 4]), "seg")  # ok
+    checks.check_labels(np.array([0, 1, 2, 3, 4]), "seg")
 
 
 def test_warn_tongue_volume():
-    small = np.ones((5, 5, 5))             # 125 mm^3 at 1mm -> tiny
+    small = np.ones((5, 5, 5))  # 125 mm3
     assert checks.warn_tongue_volume(small, (1, 1, 1), "seg")
-    ok = np.ones((45, 45, 45))             # ~91 mL
+    ok = np.ones((45, 45, 45))  # about 91 mL
     assert not checks.warn_tongue_volume(ok, (1, 1, 1), "seg")
 
 

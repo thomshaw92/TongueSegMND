@@ -1,5 +1,4 @@
 import json
-import sys
 from pathlib import Path
 
 import nibabel as nib
@@ -292,24 +291,6 @@ def test_side_shave_takes_the_outer_side_of_vertical_and_superior_longitudinal_o
     assert (out[5:19] == lab[5:19]).all(), "nothing inside the side layer changes"
 
 
-def test_autofix_equals_the_qa_app_reference():
-    """LATS autofix and the QA app's Python twin give the same labels at the default settings."""
-    ref = Path(__file__).resolve().parents[1] / "postproc-qa" / "reference"
-    sys.path.insert(0, str(ref))
-    import postproc_ref as R
-    steps = {"sl_cap": True, "thin": True, "keep_frac": 0.9, "inferior_clip": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
-             "order": True, "dark_sd": 3.0, "prob_cut": 0.99, "smooth": True, "sigma": 2.0, "genio": True,
-             "shave": True, "clean": True, "sl_layer": True, "muscle_smooth": True, "muscle_sigma": 1.0, "genio_gap": True, "unhook": True, "one_piece": True}
-    zooms, rng = (1.0, 0.8, 1.2), np.random.default_rng(0)
-    for lab in (tongue(), tongue()[:, :, 3:]):
-        img = 0.3 + 0.7 * (lab > 0) + 0.05 * rng.standard_normal(lab.shape)
-        prob = np.where(lab > 0, 0.999, 0.1)
-        prob[4:9, 4:9, :] = 0.5
-        mine, _ = autofix(lab, img, zooms, tongue_prob=prob, prob_cut=0.99)
-        theirs = R.run_pipeline(lab.astype(np.int32), img, zooms, steps, tongue_prob=prob)
-        assert int((mine != theirs).sum()) == 0
-
-
 def test_empty_muscle_is_flagged(tmp_path):
     cfg = LatsConfig(output_prefix=tmp_path / "out", timepoints=[Timepoint(index=0, image=tmp_path / "a.nii.gz")])
     sst = cfg.output_prefix / "details" / "sst"
@@ -342,9 +323,7 @@ def test_flags_read_the_labels_this_run_made(tmp_path):
     assert template_labels(dataclasses.replace(cfg, autofix=False)).name == "sst_seg.nii.gz", "not a stale autofix file"
 
 
-def test_the_cap_is_restored_after_the_probability_cut_as_in_the_qa_app():
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "postproc-qa" / "reference"))
-    import postproc_ref as R
+def test_the_cap_is_restored_after_the_probability_cut():
     lab = tongue()
     img = 0.3 + 0.7 * (lab > 0)
     prob = np.where(lab > 0, 0.999, 0.1)
@@ -353,10 +332,6 @@ def test_the_cap_is_restored_after_the_probability_cut_as_in_the_qa_app():
     patch = out[10:13, 10:13]
     top = np.take_along_axis(patch, (patch.shape[2] - 1 - np.argmax(patch[..., ::-1] > 0, 2))[..., None], 2)
     assert changed["prob_cut"] > 0 and changed["cap_after_cut"] > 0 and (top == 2).all(), "superior longitudinal back on top"
-    steps = {"sl_cap": True, "thin": True, "keep_frac": 0.9, "inferior_clip": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
-             "order": True, "dark_sd": 3.0, "prob_cut": 0.99, "smooth": True, "sigma": 2.0, "genio": True,
-             "shave": True, "clean": True, "sl_layer": True, "muscle_smooth": True, "genio_gap": True, "unhook": True, "one_piece": True}
-    assert (R.run_pipeline(lab.astype(np.int32), img, (1, 1, 1), steps, tongue_prob=prob) == out).all()
 
 
 def test_cap_never_reaches_below_the_lowest_vertical_voxel():
@@ -440,28 +415,20 @@ def test_each_muscle_ends_in_one_piece():
 
 
 def dark_front(lab, img, value):
-    """img with the front of the tongue (y 14 to 19 of tongue()) set to value."""
+    """The front of the tongue (y 14 to 19) set to value."""
     out = img.copy()
     out[(lab > 0) & (np.indices(lab.shape)[1] >= 14)] = value
     return out
 
 
-def test_dark_cut_on_the_template_equals_the_qa_app_reference():
-    """With the dark cut measured on a second image, LATS autofix, its dark share and the QA app's twin agree."""
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "postproc-qa" / "reference"))
-    import postproc_ref as R
-    steps = {"sl_cap": True, "thin": True, "keep_frac": 0.9, "inferior_clip": True, "sl_trim": 2, "il_trim": 3, "trim_sd": 2.0, "follow_dorsum": True,
-             "order": True, "dark_sd": 2.0, "dark_on_template": True, "prob_cut": 0.99, "smooth": True, "sigma": 2.0, "genio": True,
-             "shave": True, "clean": True, "sl_layer": True, "muscle_smooth": True, "muscle_sigma": 1.0, "genio_gap": True, "unhook": True, "one_piece": True}
+def test_dark_cut_on_the_template():
     lab, zooms, rng = tongue(), (1.0, 0.8, 1.2), np.random.default_rng(1)
     img = 0.3 + 0.7 * (lab > 0) + 0.05 * rng.standard_normal(lab.shape)
     tpl = dark_front(lab, img, 0.35)
     prob = np.where(lab > 0, 0.999, 0.1)
     mine, changed = autofix(lab, img, zooms, tongue_prob=prob, prob_cut=0.99, dark_sd=2.0, dark_image=tpl)
-    theirs = R.run_pipeline(lab.astype(np.int32), img, zooms, steps, tongue_prob=prob, dark_image=tpl)
-    assert int((mine != theirs).sum()) == 0
     assert changed["dark"] > 0 and not (mine[:, 15:, :] > 0).any(), "the dark front is gone"
-    assert dark_share(lab, tpl) == R.dark_share(lab.astype(np.int32), tpl) > 20
+    assert dark_share(lab, tpl) > 20
     assert dark_share(lab, img) == 0.0
 
 

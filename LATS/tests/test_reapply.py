@@ -1,4 +1,3 @@
-"""Re-apply checks the QA record and its template, and recomputes the run's band profiles."""
 from __future__ import annotations
 
 import dataclasses
@@ -34,7 +33,7 @@ def test_template_hash_from_the_qa_app_is_checked(tmp_path, capsys):
 
 
 def _reapplied(out, bands_run):
-    """What a finished re-apply leaves for lats.bands: the new labels, Jacobians, stats and manifest."""
+    """The files left by a finished re-apply: labels, Jacobians, stats and settings."""
     for rel in ("sst/sst_seg_lateralised.nii.gz", "lats_run.json", "jacobian"):
         (shutil.copytree if rel == "jacobian" else shutil.copy)(bands_run / "details" / rel, out / "details" / rel)
     (out / "details/stats").mkdir()

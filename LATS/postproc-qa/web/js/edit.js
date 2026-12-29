@@ -1,8 +1,8 @@
-// Brush and tools for hand editing. Labels are in C order (z fastest).
+// Hand editing tools. Labels in C order (z fastest).
 import { fillNearest, inv4 } from './postproc.js';
 
-// A disc `size` voxels across at world point `mm` on the displayed slice: the voxel plane closest to world axis `axis`
-// (NiiVue does not reslice, also for oblique volumes).
+// Voxels in a disc `size` voxels wide at world point `mm`, on the voxel plane closest to world axis `axis`. NiiVue shows
+// oblique volumes on these planes, without reslicing.
 export function brushVoxels(dims, affine, mm, axis, size) {
   const [nx, ny, nz] = dims, Ai = inv4(affine);
   const c = Ai.map(row => Math.round(row[0] * mm[0] + row[1] * mm[1] + row[2] * mm[2] + row[3]));
@@ -17,7 +17,7 @@ export function brushVoxels(dims, affine, mm, axis, size) {
   return { idx };
 }
 
-// applyTool changes one layer of the chosen muscles ks (paint uses ks[0]) and returns [index, from, to] changes.
+// Apply a tool to the voxels idx, for the muscles ks (paint uses ks[0]). Returns [index, from, to] changes.
 export function applyTool(lab, dims, idx, tool, ks, ref = lab) {
   const [nx, ny, nz] = dims, sx = ny * nz, changes = [];
   const around = (i) => {
@@ -46,10 +46,9 @@ export function applyTool(lab, dims, idx, tool, ks, ref = lab) {
   return changes;
 }
 
-// artefactFill fills a bite an artefact took out of the tongue, by shape only: a background voxel within radiusMm of
-// world point mm becomes tongue when straight lines through it meet tongue on both sides (within 2 x radiusMm) in at
-// least minDirs of 13 directions, so it lies between tongue voxels (a point outside a convex tongue never does). Each
-// filled voxel takes the nearest muscle. Returns [index, from, to] changes.
+// Fill a gap in the tongue near world point mm. A background voxel within radiusMm is filled when lines through the voxel
+// meet tongue on both sides (within 2 x radiusMm) in at least minDirs of 13 directions. Filled voxels take the nearest
+// muscle. Returns [index, from, to] changes.
 const DIRS = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [1, -1, 0], [1, 0, 1], [1, 0, -1], [0, 1, 1], [0, 1, -1],
   [1, 1, 1], [1, 1, -1], [1, -1, 1], [1, -1, -1]];
 export function artefactFill(lab, dims, affine, mm, radiusMm = 10, minDirs = 2) {

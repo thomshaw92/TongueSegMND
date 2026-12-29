@@ -1,4 +1,3 @@
-"""Band profiles reproduce a known front-half Jacobian and refuse labels that do not match LATS's figures."""
 from __future__ import annotations
 
 import json

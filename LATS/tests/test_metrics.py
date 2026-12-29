@@ -1,4 +1,3 @@
-"""Session metrics recover known registrations and rank synthetic images by noise and blur."""
 from __future__ import annotations
 
 import csv

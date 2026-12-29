@@ -1,9 +1,6 @@
 # Tongue-QC
 
-Visual quality control for tongue segmentation pipeline outputs. It renders montage strips for each
-scan into a self-contained HTML app, in which a rater grades MRI and segmentation quality by keyboard.
-
-The two 1 to 5 scales are those published in Shaw et al. 2025 (Computers in Biology and Medicine), reproduced in [`TONGUE_QC_SCALE.md`](TONGUE_QC_SCALE.md).
+App to rate the MRI and the segmentation of each scan from 1 to 5, two key presses per scan. It works on the output of the tongue segmentation pipeline. The scales are from [Shaw et al. 2025](https://doi.org/10.1016/j.compbiomed.2025.110824) and are in [`TONGUE_QC_SCALE.md`](TONGUE_QC_SCALE.md).
 
 ## Install
 
@@ -17,7 +14,7 @@ pip install -r requirements.txt
 python build_tongue_qc.py --root <study> --out <build>
 ```
 
-`--root` accepts a study root, a derivatives folder, a folder of scan folders or a single scan folder.
+`--root` can be a study, a derivatives folder, a folder of scans or one scan. `--zip` also makes a zip to send to another rater, and `--help` shows the other options.
 
 ## Rate
 
@@ -26,11 +23,11 @@ cd <build>
 python qc_serve.py
 ```
 
-Ratings are saved to `tongue_qc_ratings.csv` as you go; the keys are listed in the app's keys card.
+This opens the app in your browser. The keys are listed there.
 
 ## Output
 
-`tongue_qc_ratings.csv` has one row per scan, with these columns:
+Your ratings are saved as you go in `tongue_qc_ratings.csv`, one row per scan:
 
 ```text
 schema_version, scan_id, sub, ses, space, mri_quality, seg_quality, mri_disposition, seg_disposition,

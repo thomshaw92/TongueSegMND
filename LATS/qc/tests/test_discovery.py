@@ -1,5 +1,3 @@
-"""Tests for :mod:`tongue_qc.discovery`."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -11,15 +9,14 @@ from tongue_qc.discovery import Scan, find_scans, parse_ids, read_metrics, read_
 
 from .conftest import build_scan_dir
 
-# parse_ids
 
 PARSE_ID_CASES: list[tuple[str, tuple[str, str]]] = [
-    # Rule 2: numeric suffix.
+    # number at the end
     ("ABC_1", ("ABC", "ses-01")),
     ("ABC123_2", ("ABC123", "ses-02")),
     ("ABC_12", ("ABC", "ses-12")),
     ("ABC_1_2", ("ABC_1", "ses-02")),
-    # Rule 1: explicit session token, case-insensitive, optional hyphen.
+    # session in the name
     ("sub-004_ses-01", ("sub-004", "ses-01")),
     ("sub-004_ses-2", ("sub-004", "ses-02")),
     ("sub-004_SES-3", ("sub-004", "ses-03")),
@@ -28,16 +25,14 @@ PARSE_ID_CASES: list[tuple[str, tuple[str, str]]] = [
     ("sub-01_ses-baseline", ("sub-01", "ses-baseline")),
     ("sub-01_ses-baseline_T1w.nii.gz", ("sub-01", "ses-baseline")),
     ("sub-01_ses-001", ("sub-01", "ses-01")),
-    # Rule 1 wins over rule 2.
     ("ABC_2_ses-03", ("ABC_2", "ses-03")),
-    # Rule 3: no match at all.
+    # no session
     ("foo", ("foo", "ses-01")),
     ("ABC_123", ("ABC_123", "ses-01")),
     ("SYD_2023", ("SYD_2023", "ses-01")),
-    # The false positive that must NOT be split: no separator, so no session.
+    # must not be split
     ("SYD2023", ("SYD2023", "ses-01")),
     ("20200101_3T-siteA_T1w-UNI", ("20200101_3T-siteA_T1w-UNI", "ses-01")),
-    # Extensions are stripped first.
     ("x.nii.gz", ("x", "ses-01")),
     ("ABC_2.nii.gz", ("ABC", "ses-02")),
     ("ABC_2.nii", ("ABC", "ses-02")),
@@ -56,21 +51,15 @@ def test_parse_ids_never_returns_empty_sub() -> None:
         assert ses.startswith("ses-")
 
 
-# find_scans: layouts
-
-
 def test_find_scans_flat_layout(flat_root: Path) -> None:
-    """No derivatives/ dir: fall back to the root and walk it."""
     scans, skipped = find_scans(flat_root)
 
     assert sorted(s.scan_id for s in scans) == ["AAA111_1", "AAA111_2", "BBB222_1"]
     assert all(s.path.parent == flat_root for s in scans)
-    # A non-scan sibling directory is silently ignored, not "skipped".
     assert "logs" not in {name for name, _ in skipped}
 
 
 def test_find_scans_prefers_derivatives_dir(deriv_root: Path) -> None:
-    """root/derivatives/<deriv_name> wins; scan dirs directly under root are not walked."""
     scans, _ = find_scans(deriv_root)
 
     assert sorted(s.scan_id for s in scans) == ["CCC333_1", "DDD444_2"]
@@ -85,7 +74,6 @@ def test_find_scans_honours_deriv_name(tmp_path: Path) -> None:
 
 
 def test_find_scans_nested_bids_layout(bids_root: Path) -> None:
-    """<sub>/<ses>/ is two levels below the derivatives dir and must be reached."""
     scans, _ = find_scans(bids_root)
 
     deriv = bids_root / "derivatives" / "tongue-seg"
@@ -115,7 +103,6 @@ def test_find_scans_does_not_recurse_past_two_levels(tmp_path: Path) -> None:
 
 
 def test_find_scans_single_scan_dir(single_scan_root: Path) -> None:
-    """Pointing --root straight at one scan dir returns exactly that scan."""
     scans, skipped = find_scans(single_scan_root)
 
     assert len(scans) == 1
@@ -125,7 +112,6 @@ def test_find_scans_single_scan_dir(single_scan_root: Path) -> None:
 
 
 def test_find_scans_ignores_the_work_subdir(single_scan_root: Path) -> None:
-    """work/ holds *_raw / *_cropped NIfTIs but is not a scan dir."""
     assert (single_scan_root / "work").is_dir()
     scans, _ = find_scans(single_scan_root)
     assert all(s.path.name != "work" for s in scans)
@@ -135,9 +121,6 @@ def test_find_scans_empty_root_returns_empty(empty_root: Path) -> None:
     scans, skipped = find_scans(empty_root)
     assert scans == []
     assert skipped == []
-
-
-# find_scans: per-scan record
 
 
 def test_find_scans_populates_every_field(single_scan_root: Path) -> None:
@@ -171,11 +154,7 @@ def test_scan_is_frozen(single_scan_root: Path) -> None:
         scan.scan_id = "mutated"  # type: ignore[misc]
 
 
-# find_scans: source-image disambiguation
-
-
 def test_source_image_excludes_pipeline_outputs(scan_dir_factory: Callable[..., Path]) -> None:
-    """seg_*/reg_Warped/*_cropped are never candidates; the one leftover wins."""
     d = scan_dir_factory("ONE001_1")
     for junk in ("image_cropped.nii.gz", "label_cropped.nii.gz"):
         (d / junk).write_bytes((d / "seg_native.nii.gz").read_bytes())
@@ -209,9 +188,6 @@ def test_a_bad_scan_does_not_hide_the_good_ones(tmp_path: Path) -> None:
     assert [name for name, _ in skipped] == ["BAD001_1"]
 
 
-# find_scans: space selection
-
-
 def test_space_auto_prefers_native(single_scan_root: Path) -> None:
     (scan,), _ = find_scans(single_scan_root, space="auto")
     assert scan.space == "native"
@@ -228,9 +204,6 @@ def test_space_auto_falls_back_to_template(scan_dir_factory: Callable[..., Path]
 def test_space_can_be_forced(single_scan_root: Path) -> None:
     (scan,), _ = find_scans(single_scan_root, space="template")
     assert scan.space == "template"
-
-
-# select
 
 
 def test_select_default_is_sorted_and_complete(fake_scans: Callable[..., list[Scan]]) -> None:
@@ -272,7 +245,6 @@ def test_select_sample_larger_than_population_is_clamped(
 
 
 def test_sampling_seed_does_not_perturb_ordering(fake_scans: Callable[..., list[Scan]]) -> None:
-    """With nothing sampled, the sampling seed must be inert."""
     from tongue_qc.discovery import select
 
     scans = fake_scans(40)
@@ -339,9 +311,6 @@ def test_select_returns_a_list(fake_scans: Callable[..., list[Scan]]) -> None:
 
     out = select(fake_scans(5))
     assert isinstance(out, list)
-
-
-# read_metrics / read_postprocess: must never raise
 
 
 def test_read_metrics_returns_the_first_data_row(single_scan_root: Path) -> None:

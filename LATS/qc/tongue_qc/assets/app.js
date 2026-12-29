@@ -1,5 +1,4 @@
-/* Tongue-QC rater app. Expects the MANIFEST, RATER and SEED_RATINGS globals
-   injected by tongue_qc/html.py. */
+/* Tongue-QC rating app. tongue_qc/html.py fills in MANIFEST, RATER and SEED_RATINGS. */
 (function () {
   'use strict';
 
@@ -11,13 +10,13 @@
   var GUTTER_PX = 2;
 
   var UNDO_STACK_MAX = 20;
-  var UNDO_NAV_MS = 250;          // floor between two undo-driven scan steps
+  var UNDO_NAV_MS = 250;          // shortest time between two steps back
 
   var LS_ROOT = 'tongueqc_v1|';
   var SETTINGS_KEY = 'tongueqc_v1__settings';
   var SCHEMA = (MANIFEST && MANIFEST.schema_version) || 'tongueqc_v1';
 
-  /* Build identity (built_utc + root); namespaces localStorage per build. */
+  /* Each build has its own keys in localStorage. */
   function buildHash() {
     var src = String((MANIFEST && MANIFEST.built_utc) || '') + '\u0000' +
       String((MANIFEST && MANIFEST.root) || '');
@@ -35,7 +34,7 @@
   var SEED_KEY = 'tongueqc_v1__seeded|' + BUILD_HASH;
   var IMPORT_DISMISS_KEY = 'tongueqc_v1__importdone|' + BUILD_HASH;
 
-  /* 'tongueqc_v1|<hash>|<scan_id>' -> {hash, id}; hash is '' when absent. */
+  /* 'tongueqc_v1|<hash>|<scan_id>' to {hash, id}, with hash '' if absent */
   function splitKey(k) {
     if (!k || k.lastIndexOf(LS_ROOT, 0) !== 0) return null;
     var rest = k.slice(LS_ROOT.length);
@@ -47,14 +46,14 @@
   var PLANES = ['sagittal', 'coronal', 'axial'];
   var PLANE_ABBR = { sagittal: 'sag', coronal: 'cor', axial: 'ax' };
 
-  /* RAS canonical, array origin bottom-left, as montage.py draws the frames. */
+  /* orientation marks for the frames of montage.py */
   var ORIENT = {
     sagittal: { l: 'P', r: 'A', t: 'S', b: 'I' },
     coronal: { l: 'L', r: 'R', t: 'S', b: 'I' },
     axial: { l: 'L', r: 'R', t: 'A', b: 'P' }
   };
 
-  /* Keep byte-identical to build.py CSV_COLUMNS and tests/test_csv.py. */
+  /* same as CSV_COLUMNS in build.py and tests/test_csv.py */
   var CSV_HEADER = ['schema_version', 'scan_id', 'sub', 'ses', 'space',
     'mri_quality', 'seg_quality', 'mri_disposition', 'seg_disposition',
     'touched', 'notes',
@@ -74,11 +73,11 @@
 
   /* scan_id -> {mri, seg, notes, tooth, toothVol, toothShape, rated_at, rater} */
   var records = new Map();
-  var others = new Map();   // rows of a loaded CSV for scans not in this build, saved again as they were
+  var others = new Map();   // CSV rows of scans not in this build, kept unchanged
   var counts = { rated: 0, partial: 0 };
   var idx = 0;
   var focus = 'mri';                // which scale the next digit fills
-  var toothStep = null;             // null | 'vol' | 'shape': live follow-up
+  var toothStep = null;             // null | 'vol' | 'shape'
   var advanceTimer = null;
   var notesTimer = null;
   var notesScanId = null;
@@ -111,12 +110,12 @@
 
   var preloadRing = [];
 
-  /* undo history: last UNDO_STACK_MAX record mutations, newest last */
+  /* undo history, newest last */
   var undoStack = [];
-  var undoSuspended = false;        // bulk imports must not flood the stack
+  var undoSuspended = false;        // true during imports
   var lastUndoNavAt = 0;
 
-  /* image loading: digits are ignored until every visible strip has decoded */
+  /* digits are ignored until the images are loaded */
   var loadToken = 0;
   var pendingLoads = 0;
 
@@ -146,7 +145,7 @@
 
   var GRADE_MIN = 1, GRADE_MAX = 5;
 
-  /* Pass/fail per grade; keep in sync with build.py and tests/test_csv.py. */
+  /* same as in build.py and tests/test_csv.py */
   var DISPOSITION = {
     mri: { 1: 'fail', 2: 'fail-or-check', 3: 'pass-check', 4: 'pass', 5: 'pass' },
     seg: { 1: 'fail', 2: 'fail',          3: 'pass',       4: 'pass', 5: 'pass' }
@@ -218,7 +217,7 @@
       mri: intOrNull(v.mri),
       seg: intOrNull(v.seg),
       notes: v.notes === null || v.notes === undefined ? '' : String(v.notes),
-      /* Answers only exist while the flag exists. */
+      /* no answers without the flag */
       tooth: tooth,
       toothVol: tooth ? ynOrNull(v.toothVol) : null,
       toothShape: tooth ? ynOrNull(v.toothShape) : null,
@@ -227,7 +226,7 @@
     };
   }
 
-  /* A tooth flag alone keeps a record. */
+  /* a tooth flag alone counts as a record */
   function isBlank(r) {
     return !r || (r.mri === null && r.seg === null && !r.notes && !r.tooth);
   }
@@ -239,7 +238,7 @@
     return 'unrated';
   }
 
-  /* Always hand out a COPY: writeRec compares the stored class before/after. */
+  /* Returns a copy, because writeRec compares with the stored record. */
   function recOf(id) {
     var r = records.get(id);
     return r ? {
@@ -257,11 +256,11 @@
     while (undoStack.length > UNDO_STACK_MAX) undoStack.shift();
   }
 
-  /* Ctrl/Cmd+Z: revert the most recent mutation and jump to its scan. */
+  /* Ctrl/Cmd+Z: undo the last change and go to that scan. */
   function undoLastMutation() {
     cancelAdvance();
     var m = undoStack.pop();
-    if (!m) { setStatus('warn', 'Nothing left to undo.'); return; }
+    if (!m) { setStatus('warn', 'Nothing to undo.'); return; }
     undoSuspended = true;
     try {
       writeRec(m.id, m.rec ? normRec(m.rec) : blankRec());
@@ -295,7 +294,7 @@
       if (isBlank(rec)) localStorage.removeItem(LS_PREFIX + id);
       else localStorage.setItem(LS_PREFIX + id, JSON.stringify(rec));
     } catch (e) {
-      if (lsOK) { lsOK = false; setStatus('err', 'localStorage write failed; export manually before closing.'); }
+      if (lsOK) { lsOK = false; setStatus('err', 'Could not save in this browser. Export the CSV before closing.'); }
     }
 
     ckDirty = true;
@@ -425,7 +424,7 @@
       saveSettings();
       syncOverlayButton();
       renderScan();
-      setStatus('warn', 'No contour strips in this build; showing filled overlay.');
+      setStatus('warn', 'No outlines in this build. Showing filled labels.');
     }
   }
 
@@ -466,10 +465,10 @@
     u.rowBot.classList.toggle('loading', !!on);
   }
 
-  /* Swap bg + overlay atomically: decode both off-DOM, then commit together. */
+  /* Load the image and the overlay first, then show both together. */
   function swapStrips(u, bgU, ovU, token) {
     var commit = function () {
-      if (token !== loadToken) return;              // superseded by a later nav
+      if (token !== loadToken) return;              // another scan was opened
       u.bg.src = bgU;
       u.ov.src = ovU;
       u.rowBot.style.setProperty('--bgurl', 'url("' + bgU + '")');
@@ -478,7 +477,7 @@
       if (pendingLoads <= 0) { pendingLoads = 0; setLoadingTag(false); }
     };
 
-    if (typeof Image !== 'function') { commit(); return; }   // non-browser host
+    if (typeof Image !== 'function') { commit(); return; }   // outside a browser
 
     var left = 2;
     var settle = function () { if (--left === 0) commit(); };
@@ -486,7 +485,7 @@
       var im = new Image();
       im.decoding = 'async';
       im.onload = settle;
-      im.onerror = settle;      // commit anyway: onOverlayError handles the swap
+      im.onerror = settle;      // onOverlayError handles this
       im.src = url;
     });
   }
@@ -581,7 +580,7 @@
 
     var m = s.metrics || {};
     var pp = s.postprocess || {};
-    /* Accepts the flattened (build.py) and the nested postprocess.json form. */
+    /* from build.py, or straight from postprocess.json */
     var cc = pp.connected_components || pp;
     var sl = pp.sl_trim || { removed_voxels: pp.sl_removed_voxels, jut_columns: pp.sl_jut_columns };
 
@@ -656,7 +655,7 @@
     var s = cur();
     var r = rec || (s ? (records.get(s.scan_id) || blankRec()) : blankRec());
 
-    /* Never leave a question open for a record without the tooth flag. */
+    /* no question without the tooth flag */
     if (toothStep !== null && !r.tooth) toothStep = null;
 
     var box = $('toothask');
@@ -694,7 +693,7 @@
     renderTooth();
   }
 
-  /* `t` dismisses an open question (flag kept); otherwise it toggles the flag. */
+  /* `t` closes an open question and keeps the flag, otherwise switches the flag. */
   function toggleTooth() {
     var s = cur();
     if (!s) return;
@@ -719,7 +718,7 @@
     rec.tooth = true;
     stamp(rec);
     writeRec(s.scan_id, rec);
-    /* Already fully rated: ask the follow-ups straight away. */
+    /* already rated: ask the questions now */
     if (rec.mri !== null && rec.seg !== null) toothStep = 'vol';
     renderRatings();
     renderProgress();
@@ -790,7 +789,7 @@
     if (!SCANS.length) return;
     cancelAdvance();
     flushNotes();
-    toothStep = null;               // navigation always dismisses the follow-ups
+    toothStep = null;               // close open questions
     i = Math.max(0, Math.min(SCANS.length - 1, i));
     idx = i;
     setFocus('mri');
@@ -842,7 +841,7 @@
       rec.seg = v;
       stamp(rec);
       writeRec(s.scan_id, rec);
-      /* Tooth-flagged scans ask the follow-ups before advancing. */
+      /* with the tooth flag, ask the questions before the next scan */
       if (rec.tooth && rec.mri !== null) toothStep = 'vol';
       renderRatings();
       if (!rec.tooth && settings.autoAdvance && rec.mri !== null) {
@@ -861,16 +860,16 @@
     f.classList.add('needed');
     f.style.outline = '2px solid var(--err, #e2564a)';
     f.style.outlineOffset = '1px';
-    setStatus('err', 'Enter your name in the rater field; the CSV needs it to merge.');
+    setStatus('err', 'Enter your name in the rater field.');
   }
 
-  /* Backspace clears the current scan only; on an empty scan it just steps back. */
+  /* Backspace: clear the last entry of this scan, or go back one scan. */
   function undo() {
     var s = cur();
     if (!s) return;
     cancelAdvance();
     var rec = recOf(s.scan_id);
-    /* Unwind order: shape -> volume -> tooth flag -> seg -> mri -> previous scan. */
+    /* order: shape, volume, tooth flag, seg, mri, previous scan */
     if (rec.tooth && rec.toothShape !== null) {
       rec.toothShape = null;
       stamp(rec);
@@ -900,7 +899,7 @@
       setFocus('mri');
     } else if (idx > 0) {
       var now = Date.now();
-      if (now - lastUndoNavAt < UNDO_NAV_MS) return;   // never a fast walk-back
+      if (now - lastUndoNavAt < UNDO_NAV_MS) return;   // one scan at a time
       lastUndoNavAt = now;
       go(idx - 1);
       return;
@@ -938,7 +937,7 @@
 
   function setOverlayMode(mode) {
     if (mode === 'contour' && contourBroken) {
-      setStatus('warn', 'This build has no contour strips.');
+      setStatus('warn', 'This build has no outlines.');
       return;
     }
     settings.overlayMode = mode;
@@ -1030,7 +1029,7 @@
     return out.join('\n');
   }
 
-  /* RFC4180: quoted fields, doubled quotes, embedded commas/newlines, CRLF. */
+  /* RFC 4180 */
   function parseCSV(text) {
     var rows = [], row = [], field = '', inQ = false, i = 0;
     if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
@@ -1064,7 +1063,7 @@
     var col = {};
     CSV_HEADER.forEach(function (name) { col[name] = head.indexOf(name); });
     if (col.scan_id < 0) {
-      setStatus('err', 'CSV has no scan_id column; nothing imported.');
+      setStatus('err', 'CSV has no scan_id column. Nothing imported.');
       return { applied: 0, unknown: 0, skipped: 0, conflicts: 0 };
     }
 
@@ -1078,7 +1077,7 @@
         if (id) others.set(id, CSV_HEADER.map(function (h) { return col[h] >= 0 ? r[col[h]] : ''; }));
         continue;
       }
-      /* Columns are matched by header name; a missing column reads as empty. */
+      /* columns by name, empty if missing */
       var tflag = col.tooth_artefact >= 0 ? boolOf(r[col.tooth_artefact]) : false;
       var inc = normRec({
         mri: col.mri_quality >= 0 ? r[col.mri_quality] : '',
@@ -1111,12 +1110,12 @@
     var overwrite = true;
     if (conflicts && !opts.force) {
       overwrite = window.confirm(conflicts + ' scan(s) already have ratings that differ from this CSV.\n\n' +
-        'OK = overwrite them.  Cancel = keep what is on this machine and import only the rest.');
+        'OK: overwrite. Cancel: keep the ratings on this computer and import only the rest.');
     }
 
     var applied = 0, skipped = 0;
     var wasSuspended = undoSuspended;
-    undoSuspended = true;             // a bulk import must not flood the stack
+    undoSuspended = true;
     try {
       pending.forEach(function (p) {
         if (p.older || (p.clash && !overwrite)) { skipped++; return; }
@@ -1170,7 +1169,7 @@
     tier = 'download';
     fsHandle = null;
     setTierLabel();
-    setStatus('err', why + '; dropped to download fallback.');
+    setStatus('err', why + '. Ratings are now saved by download.');
   }
 
   function scheduleCheckpoint() {
@@ -1192,11 +1191,11 @@
 
     if (tier === 'server') {
       postCSV(csv, keepalive).then(function (bytes) {
-        setStatus('ok', 'checkpointing to disk \u00b7 ' + bytes + ' bytes \u00b7 ' + timeNow());
+        setStatus('ok', 'saved to disk \u00b7 ' + bytes + ' bytes \u00b7 ' + timeNow());
         done();
       }).catch(function (err) {
         ckDirty = true;
-        setStatus('err', 'server save failed (' + err.message + '); not on disk yet, retrying in 5 s.');
+        setStatus('err', 'Save failed (' + err.message + '). Trying again in 5 s.');
         setTimeout(scheduleCheckpoint, 5000);
         done();
       });
@@ -1205,7 +1204,7 @@
 
     if (tier === 'fs' && fsHandle) {
       writeHandle(csv).then(function () {
-        setStatus('ok', 'written through to your CSV \u00b7 ' + csv.length + ' bytes \u00b7 ' + timeNow());
+        setStatus('ok', 'saved to your CSV \u00b7 ' + csv.length + ' bytes \u00b7 ' + timeNow());
         done();
       }).catch(function (err) {
         ckDirty = true;
@@ -1222,8 +1221,8 @@
       setStatus('ok', 'snapshot downloaded \u00b7 ' + timeNow() + ' \u00b7 next in ' + every + ' ratings');
     } else {
       var left = every - sinceDownload;
-      var extra = window.showSaveFilePicker ? ' \u00b7 use Connect CSV\u2026 for continuous writes' : '';
-      setStatus('warn', 'kept in this browser only \u00b7 auto-download in ' + left + ' rating' +
+      var extra = window.showSaveFilePicker ? ' \u00b7 use Connect CSV\u2026 to save to a file' : '';
+      setStatus('warn', 'saved in this browser only \u00b7 download in ' + left + ' rating' +
         (left === 1 ? '' : 's') + extra);
     }
     done();
@@ -1234,7 +1233,7 @@
     return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
   }
 
-  /* keepalive only for bodies within the browser's keepalive size limit. */
+  /* browsers limit keepalive requests to 64 KB */
   function postCSV(csv, keepalive) {
     var keep = !!keepalive && new Blob([csv]).size <= 65536;
     var attempt = function (n) {
@@ -1267,7 +1266,7 @@
 
   function connectCSV() {
     if (!window.showSaveFilePicker) {
-      setStatus('warn', 'This browser has no File System Access API; use Export CSV instead.');
+      setStatus('warn', 'This browser cannot save to a file. Use Export CSV instead.');
       return;
     }
     window.showSaveFilePicker({
@@ -1290,7 +1289,7 @@
     });
   }
 
-  /* Server mode only: merge the on-disk CSV before the first save. */
+  /* Server mode: load the CSV on disk before the first save. */
   function tryServerLoad() {
     if (tier !== 'server') return;
     var had = records.size;
@@ -1319,7 +1318,7 @@
     });
   }
 
-  /* Imports must not pollute the session rate or trip an auto-download. */
+  /* Imported ratings do not count for the session rate or the next download. */
   function resetSessionCounters() {
     sessionStart = Date.now();
     sessionRated = 0;
@@ -1331,7 +1330,7 @@
 
   /* keyboard */
 
-  /* Only text-entry fields may swallow the rating keys. */
+  /* rating keys are ignored in these fields */
   var TEXTLIKE_INPUT = {
     text: 1, search: 1, url: 1, email: 1, password: 1, number: 1, tel: 1
   };
@@ -1349,7 +1348,7 @@
     return false;
   }
 
-  /* Only navigation keys may auto-repeat. */
+  /* keys that repeat while held */
   var REPEAT_OK = { ArrowRight: 1, ArrowLeft: 1 };
 
   function onKeyDown(e) {
@@ -1367,7 +1366,6 @@
     }
     if (isTyping(e)) return;
 
-    /* Ctrl/Cmd+Z restores the last cleared or overwritten rating. */
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyZ') {
       if (e.repeat) return;
       e.preventDefault();
@@ -1380,12 +1378,12 @@
     var d = digitOf(e.code);
     if (d !== null) {
       e.preventDefault();
-      /* Digits are blocked while a tooth question is open. */
+      /* tooth question first */
       if (toothOpen()) {
-        setStatus('warn', 'Answer the tooth question first: y / n, or Esc to dismiss.');
+        setStatus('warn', 'Answer the tooth question first: y, n, or Esc to skip.');
         return;
       }
-      if (imagesPending()) { setStatus('warn', 'loading… ignoring that digit until the strips are on screen.'); return; }
+      if (imagesPending()) { setStatus('warn', 'Images are still loading. Press the digit again.'); return; }
       applyDigit(d);
       return;
     }
@@ -1406,7 +1404,7 @@
       case 'KeyM': e.preventDefault(); toggleMetrics(); break;
       case 'KeyT': e.preventDefault(); toggleTooth(); break;
       case 'KeyY': e.preventDefault(); if (toothOpen()) answerTooth('y'); break;
-      /* `n` answers "no" while a tooth question is open, else focuses notes. */
+      /* `n`: "no" to an open tooth question, otherwise go to the notes */
       case 'KeyN':
         e.preventDefault();
         if (toothOpen()) answerTooth('n'); else $('notes').focus();
@@ -1420,7 +1418,7 @@
     if (e.code === 'KeyH') document.body.classList.remove('ovhidden');
   }
 
-  /* build-scoped storage */
+  /* storage per build */
 
   function seedWasApplied() {
     try { return localStorage.getItem(SEED_KEY) === '1'; } catch (e) { return false; }
@@ -1430,7 +1428,7 @@
     try { localStorage.setItem(SEED_KEY, '1'); } catch (e) { /* non-fatal */ }
   }
 
-  /* Ratings for these scan_ids under another build hash; offered, never auto-applied. */
+  /* Ratings of these scans from another build, offered for import. */
   function foreignRatings() {
     var out = [];
     try {
@@ -1468,7 +1466,7 @@
 
   function clearBuildRatings() {
     var n = records.size;
-    if (!window.confirm('Delete all ' + n + ' rating(s) stored in this browser for THIS build?\n\n' +
+    if (!window.confirm('Delete all ' + n + ' rating(s) of this build stored in this browser?\n\n' +
       'Export the CSV first if you want to keep them. This cannot be undone.')) return;
     var keys = [];
     try {
@@ -1492,7 +1490,7 @@
 
   /* extra UI */
 
-  /* Creates the loading tag, the clear-ratings row and the completion card. */
+  /* loading tag, button to clear the ratings, card shown when all scans are rated */
   function buildExtraUI() {
     var fb = $('focusbar');
     if (fb && !$('loadingtag')) {
@@ -1514,7 +1512,7 @@
       var b = el('button', 'btn', "Clear this build's ratings");
       b.id = 'clearbuild';
       b.type = 'button';
-      b.title = 'Delete every rating this browser holds for build ' + BUILD_HASH;
+      b.title = 'Delete all ratings in this browser for build ' + BUILD_HASH;
       b.addEventListener('click', function (ev) { clearBuildRatings(); ev.currentTarget.blur(); });
       row.appendChild(b);
       var note = el('div', null, 'build ' + BUILD_HASH + ' · Ctrl/⌘+Z undoes the last rating change');
@@ -1564,7 +1562,7 @@
     bar.style.border = '1px solid #9a7a22';
     bar.appendChild(el('div', null,
       list.length + ' rating(s) from a previous build of these scans are in this browser. ' +
-      'They were NOT applied; the segmentations may have changed.'));
+      'They were not loaded, because the segmentations may have changed.'));
     var row = el('div', 'btnrow');
     row.style.marginTop = '6px';
     var yes = el('button', 'btn', 'Import ' + list.length);
@@ -1615,7 +1613,7 @@
     $('prev').addEventListener('click', function (ev) { go(idx - 1); ev.currentTarget.blur(); });
     $('next').addEventListener('click', function (ev) { go(idx + 1); ev.currentTarget.blur(); });
 
-    /* Blur after a change so the rating keys keep working. */
+    /* back to the rating keys */
     $('autoadv').addEventListener('change', function () {
       settings.autoAdvance = $('autoadv').checked;
       saveSettings();
@@ -1724,10 +1722,10 @@
         navigator.clipboard.writeText(box.value).then(function () {
           setStatus('ok', 'CSV copied to the clipboard.');
         }, function () {
-          setStatus('warn', 'Copy blocked; select the text and copy manually.');
+          setStatus('warn', 'Copy blocked. Select the text and copy by hand.');
         });
       } else {
-        setStatus(ok ? 'ok' : 'warn', ok ? 'CSV copied to the clipboard.' : 'Copy blocked; select and copy manually.');
+        setStatus(ok ? 'ok' : 'warn', ok ? 'CSV copied to the clipboard.' : 'Copy blocked. Select the text and copy by hand.');
       }
       box.blur();
       ev.currentTarget.blur();
@@ -1742,9 +1740,9 @@
     window.addEventListener('storage', function onOtherTab(ev) {
       if (!ev.key || ev.key.lastIndexOf(LS_PREFIX, 0) !== 0) return;
       window.removeEventListener('storage', onOtherTab);
-      setStatus('err', 'This build is also open in another tab or window; close one of them.');
-      alert('This build is also open in another tab or window. Each saves only its own ratings, and the last save ' +
-        'wins. Close one of them.');
+      setStatus('err', 'This build is also open in another tab or window. Close one of them.');
+      alert('This build is also open in another tab or window. Close one of them, because the last save ' +
+        'overwrites the ratings of the other.');
     });
     window.addEventListener('beforeunload', function () {
       flushNotes();
@@ -1773,7 +1771,7 @@
 
     hydrate();
 
-    /* The seed CSV is applied once per build. */
+    /* ratings from --seed-csv, loaded once */
     if (SEED_RATINGS && !seedWasApplied()) {
       undoSuspended = true;
       var res;
@@ -1792,7 +1790,7 @@
       return;
     }
 
-    /* Open on the first unrated scan. */
+    /* first unrated scan */
     idx = 0;
     for (var i = 0; i < SCANS.length; i++) {
       if (classOf(records.get(SCANS[i].scan_id)) !== 'rated') { idx = i; break; }
@@ -1806,9 +1804,9 @@
     if (tier === 'server') {
       tryServerLoad();
     } else if (window.showSaveFilePicker) {
-      setStatus('warn', 'no server: click Connect CSV\u2026 to write straight to a file on disk');
+      setStatus('warn', 'no server: click Connect CSV\u2026 to save to a file');
     } else {
-      setStatus('warn', 'no server: snapshots auto-download every ' + settings.checkpointEvery + ' ratings');
+      setStatus('warn', 'no server: the CSV downloads every ' + settings.checkpointEvery + ' ratings');
     }
 
     setInterval(renderProgress, 1000);
