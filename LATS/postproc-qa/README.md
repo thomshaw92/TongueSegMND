@@ -1,44 +1,35 @@
-# Tongue segmentation post-processing QA
+# Tongue QA
 
-A web app for checking and correcting LATS segmentations, in Chrome or Edge. It runs in the
-browser and does not upload images.
+Browser app to check LATS segmentations and fix them by hand. Needs Chrome or Edge. Your images are not uploaded.
 
 ## Run
 
-```
+```bash
 npm run serve
 ```
 
-Then open http://localhost:8000, enter your initials and open a BIDS folder whose `derivatives/lats`
-holds LATS outputs, or a folder with LATS runs up to two folders down, where each session's scan is found by the path LATS
-recorded for it. If `derivatives/lats-qa/qa_scope.txt` exists in that folder (one run folder name per line), only
-those runs are shown, in that order. The app has two streams, done in order.
+Open http://localhost:8000, enter your initials and open the BIDS folder that has `derivatives/lats` in it. A folder of LATS runs also works.
 
-1. **Templates**, one per run, in two steps:
-   1. rate the template and each session's scan, with no labels shown;
-   2. rate the labels, as LATS fixed them, and decide: include, edit by hand (in the app or in ITK-SNAP), or exclude. If the
-      outline is right but the muscle labels are not, tick "Use the whole tongue only" (`tongue_only` in `qa.tsv`)
-      and include it. The grey outlines number each piece of inferior longitudinal; to leave a fix for later, write
-      what is wrong in the notes with those numbers and press "Needs a fix" (`decision` is `fix` in `qa.tsv`).
-      "Midline" holds the controls that move the midline, and opens by itself when LATS flagged genioglossus off the
-      midline or an asymmetric tongue.
+1. Templates: rate the scans, rate the labels, then include the template, edit it or exclude it.
+2. If you changed a template, run LATS on it again to update its sessions, with `lats --qa-labels` ([LATS README](../README.md#after-qa)) or `lats_submit.sh --qa` ([on a cluster](../hpc/README.md#after-qa)).
+3. Sessions: check the labels on each scan, then include or exclude it. If you change the template again, its sessions need checking again.
 
-   A template included without a change to its labels or midline (`unchanged` in `qa.tsv`) needs nothing more. Re-apply
-   the changed ones with LATS (`--qa-labels`, or `lats_submit.sh --qa` on a cluster). LATS re-applies only templates
-   marked include, and uses the midline saved with each one.
-2. **Sessions**, which open once their template is included or, if it was changed, once LATS has re-applied it: rate how
-   well the labels fit each session's scan, then include or exclude it. Every session must be checked; labels are not
-   edited here. If a template is changed later, its sessions close until LATS re-applies it, and then need checking
-   again.
+The `i` buttons explain each step. Everything is saved as you go, so you can stop and come back later.
 
-Each step has an information button. Labels, a JSON record per item (ratings, midline, decision, rater and time) and
-`qa.tsv` are written to `derivatives/lats-qa`, named after the image (`*_desc-qa_dseg.nii.gz`). Work is saved as you go;
-reopening the folder resumes at the first unfinished item.
+To check only some runs, list their folder names in `derivatives/lats-qa/qa_scope.txt`, one per line.
+
+## Output
+
+The labels and `qa.tsv` are in `derivatives/lats-qa`. `qa.tsv` has a row for each template and session with your ratings, notes and decision:
+
+- `decision`: `include`, `exclude`, or `fix` if you pressed "Needs a fix" to leave it for later
+- `tongue_only`: the outline is right but the muscles are not, so use the whole tongue only
+- `unchanged`: included as LATS made it, so there is nothing to run again
 
 ## Test
 
-```
+```bash
 npm test
 ```
 
-This regenerates the test fixtures first and needs Python 3 with numpy and nibabel.
+Needs Python 3 with numpy and nibabel.
