@@ -1,13 +1,11 @@
-"""Pure-numpy shape descriptors and midline geometry (no Nipype, no I/O)."""
+"""Shape measures and midline geometry, in numpy."""
 from __future__ import annotations
 
 import numpy as np
 
 
-# Coordinates
-
 def voxel_world_coords(mask: np.ndarray, affine: np.ndarray) -> np.ndarray:
-    """World (mm) coordinates of every True voxel in ``mask``. Shape (N, 3)."""
+    """World coordinates (mm) of the voxels in mask, shape (N, 3)."""
     idx = np.argwhere(mask)
     if idx.size == 0:
         return np.zeros((0, 3))
@@ -19,10 +17,8 @@ def voxel_volume_mm3(affine: np.ndarray) -> float:
     return float(abs(np.linalg.det(affine[:3, :3])))
 
 
-# Inertia / principal axes
-
 def inertia_descriptors(coords: np.ndarray) -> dict:
-    """Centroid, principal-axis lengths, elongation and flatness of a point cloud."""
+    """Centre, axis lengths, elongation and flatness of a set of points."""
     n = coords.shape[0]
     empty = {
         "centroid_x_mm": np.nan, "centroid_y_mm": np.nan, "centroid_z_mm": np.nan,
@@ -34,7 +30,7 @@ def inertia_descriptors(coords: np.ndarray) -> dict:
     centroid = coords.mean(axis=0)
     centred = coords - centroid
     cov = (centred.T @ centred) / n
-    evals = np.linalg.eigvalsh(cov)[::-1]          # descending
+    evals = np.linalg.eigvalsh(cov)[::-1]
     evals = np.clip(evals, 0.0, None)
     lengths = 2.0 * np.sqrt(5.0 * evals)
     major = evals[0]
@@ -50,14 +46,12 @@ def inertia_descriptors(coords: np.ndarray) -> dict:
     }
 
 
-# Surface
-
-# Gaussian pre-smoothing (mm) before marching cubes.
+# smoothing before marching cubes (mm)
 SURFACE_SMOOTH_SIGMA = 1.0
 
 
 def surface_area_mm2(mask: np.ndarray, zooms) -> float:
-    """Marching-cubes surface area of a binary mask, in mm^2."""
+    """Surface area of a mask in mm2 (marching cubes)."""
     from skimage import measure
 
     try:
@@ -68,18 +62,18 @@ def surface_area_mm2(mask: np.ndarray, zooms) -> float:
 
 
 def sphericity(volume_mm3: float, area_mm2: float) -> float:
-    """Sphere-equivalent surface area / actual area (1.0 for a sphere)."""
+    """Surface area of a sphere with the same volume, over the actual surface area. 1 for a sphere."""
     if not np.isfinite(volume_mm3) or not np.isfinite(area_mm2) or area_mm2 <= 0:
         return float("nan")
     return float((np.pi ** (1.0 / 3.0)) * ((6.0 * volume_mm3) ** (2.0 / 3.0)) / area_mm2)
 
 
 def mesh_from_mask(mask: np.ndarray, zooms, sigma: float = SURFACE_SMOOTH_SIGMA):
-    """(verts, faces) marching-cubes mesh of a binary mask, in mm."""
+    """Vertices and faces of the surface of a mask, in mm (marching cubes)."""
     from scipy import ndimage
     from skimage import measure
 
-    # Pad so objects touching the array edge still produce a closed surface.
+    # pad to close the surface at the edge of the array
     padded = np.pad(mask.astype(float), 3, mode="constant")
     if sigma and sigma > 0:
         padded = ndimage.gaussian_filter(padded, [sigma / float(z) for z in zooms])
@@ -90,10 +84,10 @@ def mesh_from_mask(mask: np.ndarray, zooms, sigma: float = SURFACE_SMOOTH_SIGMA)
 
 
 def write_stl(path, verts: np.ndarray, faces: np.ndarray) -> str:
-    """Minimal binary STL writer."""
+    """Write a binary STL file."""
     import struct
 
-    tri = verts[faces]                                   # (F, 3, 3)
+    tri = verts[faces]
     n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     norms = np.linalg.norm(n, axis=1, keepdims=True)
     n = np.divide(n, norms, out=np.zeros_like(n), where=norms > 0)
@@ -108,15 +102,12 @@ def write_stl(path, verts: np.ndarray, faces: np.ndarray) -> str:
     return str(path)
 
 
-# Profiles and roughness
-
 def polynomial_residual_rms(x: np.ndarray, y: np.ndarray, degree: int = 4) -> float:
-    """RMS of y after removing a smooth degree-``degree`` trend."""
+    """RMS of y after removing a polynomial trend."""
     good = np.isfinite(x) & np.isfinite(y)
     if good.sum() <= degree + 1:
         return float("nan")
     xx, yy = x[good], y[good]
-    # Normalise x to keep the Vandermonde matrix well conditioned.
     span = xx.max() - xx.min()
     xn = (xx - xx.mean()) / (span if span > 0 else 1.0)
     coeffs = np.polyfit(xn, yy, degree)
@@ -124,7 +115,7 @@ def polynomial_residual_rms(x: np.ndarray, y: np.ndarray, degree: int = 4) -> fl
 
 
 def resample_profile(x: np.ndarray, y: np.ndarray, n: int = 50) -> np.ndarray:
-    """Resample y(x) onto ``n`` evenly spaced *normalised* positions in [0, 1]."""
+    """Resample y(x) to n evenly spaced positions from 0 to 1."""
     good = np.isfinite(x) & np.isfinite(y)
     if good.sum() < 2:
         return np.full(n, np.nan)
@@ -140,7 +131,7 @@ def resample_profile(x: np.ndarray, y: np.ndarray, n: int = 50) -> np.ndarray:
 
 def curvature_1d(s_mm: np.ndarray, z_mm: np.ndarray, smooth_sigma: float = 2.0,
                  trim: int | None = None):
-    """Return (kappa, mean, max, arc_length); mean and max are over the interior."""
+    """Return (curvature, mean, max, arc length). The mean and max leave out the ends."""
     from scipy import ndimage
 
     if s_mm.size < 7:
@@ -161,20 +152,17 @@ def curvature_1d(s_mm: np.ndarray, z_mm: np.ndarray, smooth_sigma: float = 2.0,
     return kappa, float(np.mean(interior)), float(np.max(interior)), length
 
 
-# Height maps (superior surfaces)
-
 def superior_height_map(mask: np.ndarray, lr_axis: int, si_axis: int, ap_axis: int,
                         zooms) -> np.ndarray:
-    """Superior-most surface height (mm) per (LR, AP) column. NaN where empty."""
+    """Height (mm) of the top surface per column, NaN where there is none."""
     m = np.moveaxis(mask, (lr_axis, ap_axis, si_axis), (0, 1, 2))
-    # Highest True index along SI per column.
     return np.where(m.any(2),
                     (m * np.arange(m.shape[2])).max(2) * float(zooms[si_axis]),
                     np.nan)
 
 
 def resample_grid(grid: np.ndarray, n_rows: int, n_cols: int) -> np.ndarray:
-    """Resample a height map onto a fixed normalised grid over its own extent."""
+    """Resample a height map to a fixed grid over its own extent."""
     finite = np.isfinite(grid)
     if not finite.any():
         return np.full((n_rows, n_cols), np.nan)
@@ -185,7 +173,6 @@ def resample_grid(grid: np.ndarray, n_rows: int, n_cols: int) -> np.ndarray:
     src_c = np.linspace(0.0, 1.0, sub.shape[1])
     dst_r = np.linspace(0.0, 1.0, n_rows)
     dst_c = np.linspace(0.0, 1.0, n_cols)
-    # Separable linear interpolation, NaN-tolerant along each axis.
     tmp = np.empty((n_rows, sub.shape[1]))
     for j in range(sub.shape[1]):
         col = sub[:, j]
@@ -200,7 +187,7 @@ def resample_grid(grid: np.ndarray, n_rows: int, n_cols: int) -> np.ndarray:
 
 
 def surface_roughness(grid: np.ndarray, degree: int = 3) -> float:
-    """RMS residual of a height map after removing a smooth 2-D polynomial."""
+    """RMS of a height map after removing a smooth 2D polynomial."""
     finite = np.isfinite(grid)
     if finite.sum() < (degree + 1) ** 2 + 1:
         return float("nan")
@@ -215,7 +202,7 @@ def surface_roughness(grid: np.ndarray, degree: int = 3) -> float:
 
 
 def rugosity(grid: np.ndarray, row_spacing_mm: float, col_spacing_mm: float) -> float:
-    """True surface area / projected area of a height map. 1.0 = perfectly flat."""
+    """Surface area over projected area. 1 is flat."""
     finite = np.isfinite(grid)
     if finite.sum() < 4:
         return float("nan")
@@ -226,11 +213,9 @@ def rugosity(grid: np.ndarray, row_spacing_mm: float, col_spacing_mm: float) -> 
     return float(np.mean(local[good])) if good.any() else float("nan")
 
 
-# Midline
-
 def midline_plane(labels: np.ndarray, affine: np.ndarray, midline_label: int,
                   mode: str = "centroid") -> tuple[np.ndarray, np.ndarray]:
-    """Return (point_mm, unit_normal) of the mid-sagittal plane."""
+    """Mid-sagittal plane as (point in mm, unit normal)."""
     mask = labels == midline_label
     if not mask.any():
         mask = labels > 0
@@ -244,18 +229,18 @@ def midline_plane(labels: np.ndarray, affine: np.ndarray, midline_label: int,
         centred = all_coords - all_coords.mean(axis=0)
         cov = (centred.T @ centred) / centred.shape[0]
         evals, evecs = np.linalg.eigh(cov)
-        normal = evecs[:, 0]                     # smallest eigenvalue
-        if normal[0] < 0:                        # orient toward Right
+        normal = evecs[:, 0]
+        if normal[0] < 0:
             normal = -normal
     else:
-        normal = np.array([1.0, 0.0, 0.0])       # RAS world x = Right
+        normal = np.array([1.0, 0.0, 0.0])
 
     normal = normal / np.linalg.norm(normal)
     return point, normal
 
 
 def ants_affine_ras(mat_path) -> np.ndarray:
-    """4x4 RAS matrix of an ANTs ``.mat`` affine (maps fixed-space points to moving-space points)."""
+    """4x4 RAS matrix of an ANTs .mat affine, from fixed to moving space."""
     import scipy.io as sio
 
     m = sio.loadmat(mat_path)
@@ -271,7 +256,7 @@ def ants_affine_ras(mat_path) -> np.ndarray:
 
 
 def mirror_plane(coords: np.ndarray, reflection: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Plane of a (near-)reflection mapping points to their mirror partners: (point_mm, unit normal toward +x)."""
+    """Plane halfway between points and their mirror image, as (point in mm, unit normal towards +x)."""
     q = reflection[:3, :3]
     normal = np.linalg.eigh((q + q.T) / 2)[1][:, 0]
     if normal[0] < 0:
@@ -282,7 +267,7 @@ def mirror_plane(coords: np.ndarray, reflection: np.ndarray) -> tuple[np.ndarray
 
 def lateralise(labels: np.ndarray, affine: np.ndarray, point: np.ndarray,
                normal: np.ndarray) -> np.ndarray:
-    """Split a label map about a plane into left (+100) and right (+200) ids."""
+    """Split labels at a plane into left (+100) and right (+200)."""
     out = np.zeros_like(labels, dtype=np.int16)
     mask = labels > 0
     signed = (voxel_world_coords(mask, affine) - point) @ normal

@@ -87,7 +87,7 @@ test('sessions take their BIDS names from inputs.txt when LATS recorded resolved
   assert.deepStrictEqual(sub01(short).map(i => `${i.ses} ${i.image.at(-1)}`), ['ses-01 sub-01_ses-01_T1w.nii.gz', 'ses-2 T1.nii.gz'], 'a line missing from inputs.txt falls back to the recorded name');
 });
 
-test('session labels follow the names LATS recorded, not a guess from the image', async () => {
+test('session labels are the names LATS recorded', async () => {
   const tree2 = { ...tree, [L]: [...tree[L].filter(n => !n.endsWith('_labels.nii.gz') || n.includes('template')), 'sub-01_tp00_labels.nii.gz', 'sub-01_tp01_labels.nii.gz'] };
   const list2 = async (p) => (tree2[p.join('/')] || []).map(n => ({ name: n.replace(/\/$/, ''), kind: n.endsWith('/') ? 'directory' : 'file' }));
   const same = '/sub-01_ses-01_T1w.nii.gz', twice = { timepoints: [{ index: 0, image: '/a' + same }, { index: 1, image: '/b' + same }] };
@@ -97,7 +97,7 @@ test('session labels follow the names LATS recorded, not a guess from the image'
   assert.deepStrictEqual([s01.map(i => i.id), new Set(s01.map(i => [...i.qaFolder, i.sidecar].join('/'))).size], [['sub-01_tp00', 'sub-01_tp01'], 2], 'two images of one session: two records');
 });
 
-test('the sessions of a template included as LATS left it need no re-apply', async () => {
+test('the sessions of an unchanged template need no re-apply', async () => {
   const [t, , , before] = await Q.discover(list, readJson, sha), r = { status: 'done', decision: 'include', unchanged: true };
   assert.deepStrictEqual([Q.asLats(t, r), Q.asLats(before, r)], [true, false], 'a run that carries earlier QA labels does');
   for (const c of [{ status: 'in progress' }, { decision: 'fix' }, { decision: 'exclude' }, { unchanged: false }])

@@ -1,4 +1,4 @@
-"""Shared pytest fixtures: synthetic tongue-seg output trees."""
+"""Made-up pipeline outputs for the tests."""
 
 from __future__ import annotations
 
@@ -11,21 +11,19 @@ import numpy as np
 import pytest
 from PIL import Image
 
-if TYPE_CHECKING:  # pragma: no cover - typing only
+if TYPE_CHECKING:  # pragma: no cover
     from tongue_qc.discovery import Scan
 
 
-# Constants
-
-#: Native-space grid: anisotropic, zoom ratio 1.6.
+# native grid, anisotropic
 NATIVE_SHAPE: tuple[int, int, int] = (40, 80, 80)
 NATIVE_ZOOMS: tuple[float, float, float] = (0.8, 0.5, 0.5)
 
-#: Template-space grid: isotropic 1 mm, as the pipeline emits.
+# template grid, 1 mm
 TEMPLATE_SHAPE: tuple[int, int, int] = (24, 32, 32)
 TEMPLATE_ZOOMS: tuple[float, float, float] = (1.0, 1.0, 1.0)
 
-#: Filenames that are never the native source image (the pipeline's own outputs).
+# files of the pipeline, never the source image
 NON_SOURCE_NIFTIS: frozenset[str] = frozenset(
     {
         "seg_native.nii.gz",
@@ -36,7 +34,7 @@ NON_SOURCE_NIFTIS: frozenset[str] = frozenset(
     }
 )
 
-#: A synthetic metrics row: label volumes sum to the tongue volume, fractions to 1.
+# made-up volumes that add up to the tongue
 _METRICS_HEADER = (
     "participant,session,modality,input,space,voxel_volume_mm3,tongue_volume_mm3,"
     "vertical_volume_mm3,vertical_fraction,superior_longitudinal_volume_mm3,"
@@ -71,16 +69,13 @@ _POSTPROCESS = {
 }
 
 
-# Volume construction
-
-
 def diagonal_affine(
     shape: Sequence[int],
     zooms: Sequence[float],
     *,
     oblique_deg: float = 0.0,
 ) -> np.ndarray:
-    """A world-centred RAS affine, pure-diagonal unless ``oblique_deg`` is given."""
+    """Diagonal RAS affine centred on 0, rotated if oblique_deg is given."""
     zoom = np.asarray(zooms, dtype=np.float64)
     rot = np.eye(3)
     if oblique_deg:
@@ -115,7 +110,7 @@ def make_seg(
     dtype: np.dtype | type = np.float32,
     jitter: bool = False,
 ) -> np.ndarray:
-    """A blob-shaped four-label tongue segmentation."""
+    """Blob with the four labels."""
     shape = tuple(int(s) for s in shape)
     seg = np.zeros(shape, dtype=np.float64)
     if kind == "empty":
@@ -127,14 +122,14 @@ def make_seg(
     elif kind == "edge":
         centre = (0.20 * shape[0], 0.50 * shape[1], 0.80 * shape[2])
         radii = (0.35 * shape[0], 0.28 * shape[1], 0.30 * shape[2])
-    else:  # pragma: no cover - guarded by callers
+    else:  # pragma: no cover
         raise ValueError(f"unknown seg kind {kind!r}")
 
     mask = _ellipsoid(shape, centre, radii)
     z = np.indices(shape, dtype=np.float64)[2]
     lo, hi = float(z[mask].min()), float(z[mask].max())
     t = (z - lo) / max(hi - lo, 1.0)
-    # Inferior -> superior: genioglossus, inferior long., vertical, superior long.
+    # from bottom to top: genioglossus, inferior longitudinal, vertical, superior longitudinal
     for lab, (t0, t1) in zip((4, 3, 1, 2), ((0.0, 0.25), (0.25, 0.5), (0.5, 0.75), (0.75, 1.01))):
         seg[mask & (t >= t0) & (t < t1)] = float(lab)
 
@@ -152,7 +147,7 @@ def make_image(
     noise: float = 0.02,
     seed: int = 0,
 ) -> np.ndarray:
-    """A head-shaped ellipsoid of tissue on an exactly-zero background."""
+    """Ellipsoid of tissue on a background of 0."""
     shape = tuple(int(s) for s in shape)
     head = _ellipsoid(shape, tuple(0.5 * s for s in shape), tuple(0.42 * s for s in shape))
     n0, n1, n2 = _normalised_grid(shape)
@@ -165,11 +160,7 @@ def make_image(
 
 
 def _save(data: np.ndarray, affine: np.ndarray, path: Path) -> None:
-    # Nifti1Image derives the header zooms from the affine's column norms.
     nib.save(nib.Nifti1Image(data, affine), str(path))
-
-
-# Scan-directory construction
 
 
 def build_scan_dir(
@@ -191,7 +182,7 @@ def build_scan_dir(
     with_work: bool = False,
     template_seg_kind: str = "normal",
 ) -> Path:
-    """Write one synthetic tongue-seg output directory and return its path."""
+    """Write one made-up output folder and return its path."""
     path.mkdir(parents=True, exist_ok=True)
     affine = diagonal_affine(shape, zooms)
 
@@ -231,19 +222,19 @@ def build_scan_dir(
 
 
 def find_source_image(path: Path) -> Path | None:
-    """Mirror of discovery's source-image rule, for fixture use only."""
+    """Same rule as in discovery."""
     cands = [p for p in sorted(path.glob("*.nii.gz")) if p.name not in NON_SOURCE_NIFTIS]
     return cands[0] if len(cands) == 1 else None
 
 
 def scan_from_dir(path: Path, space: str = "native") -> "Scan":
-    """Build a :class:`~tongue_qc.discovery.Scan` for ``path`` without discovery."""
+    """A Scan for a folder, without discovery."""
     from tongue_qc.discovery import Scan
 
     scan_id = path.name
     sub, _, tail = scan_id.partition("_")
     image = find_source_image(path)
-    if image is None:  # pragma: no cover - fixture misuse
+    if image is None:  # pragma: no cover
         raise AssertionError(f"{path} has no unambiguous source image")
 
     def opt(name: str) -> Path | None:
@@ -266,12 +257,9 @@ def scan_from_dir(path: Path, space: str = "native") -> "Scan":
     )
 
 
-# Fixtures: factories
-
-
 @pytest.fixture
 def scan_dir_factory(tmp_path: Path) -> Callable[..., Path]:
-    """``factory(name, **build_scan_dir_kwargs) -> Path`` rooted at ``tmp_path``."""
+    """Makes scan folders in tmp_path."""
 
     def factory(name: str = "ABC123_1", *, parent: Path | None = None, **kw: object) -> Path:
         base = parent if parent is not None else tmp_path
@@ -282,7 +270,7 @@ def scan_dir_factory(tmp_path: Path) -> Callable[..., Path]:
 
 @pytest.fixture
 def fake_scans() -> Callable[[int], list["Scan"]]:
-    """Cheap file-less ``Scan`` records, for exercising ``select``."""
+    """Scans without files."""
 
     def factory(n: int = 40, prefix: str = "SCAN") -> list["Scan"]:
         from tongue_qc.discovery import Scan
@@ -310,13 +298,9 @@ def fake_scans() -> Callable[[int], list["Scan"]]:
 
 @pytest.fixture
 def out_dir(tmp_path: Path) -> Path:
-    """A clean, existing output directory for montage renders."""
     d = tmp_path / "montage_out"
     d.mkdir(parents=True, exist_ok=True)
     return d
-
-
-# Fixtures: single scan variants
 
 
 @pytest.fixture
@@ -336,19 +320,19 @@ def template_scan(scan_dir_factory: Callable[..., Path]) -> "Scan":
 
 @pytest.fixture
 def empty_seg_scan(scan_dir_factory: Callable[..., Path]) -> "Scan":
-    """Empty seg **and no ``work/`` raw seg**, so the fallback must be ``centre``."""
+    """No labels and no work/ folder."""
     return scan_from_dir(scan_dir_factory("EMPTY01_1", seg_kind="empty", with_work=False), "native")
 
 
 @pytest.fixture
 def edge_seg_scan(scan_dir_factory: Callable[..., Path]) -> "Scan":
-    """Seg clipped by the axis-0 low face and the axis-2 high face."""
+    """Labels cut off at the low end of axis 0 and the high end of axis 2."""
     return scan_from_dir(scan_dir_factory("EDGE001_1", seg_kind="edge"), "native")
 
 
 @pytest.fixture
 def float32_seg_scan(scan_dir_factory: Callable[..., Path]) -> "Scan":
-    """float32 label map whose values sit either side of the integers."""
+    """Labels as float32, just above or below the integers."""
     return scan_from_dir(
         scan_dir_factory("FLOAT01_1", seg_dtype=np.float32, seg_jitter=True), "native"
     )
@@ -356,7 +340,7 @@ def float32_seg_scan(scan_dir_factory: Callable[..., Path]) -> "Scan":
 
 @pytest.fixture
 def narrow_band_scan(scan_dir_factory: Callable[..., Path]) -> "Scan":
-    """Tissue confined to 2000-2100 on a zero background."""
+    """Tissue from 2000 to 2100 on a background of 0."""
     return scan_from_dir(scan_dir_factory("NARROW1_1", intensity=(2000.0, 2100.0)), "native")
 
 
@@ -372,12 +356,9 @@ def zero_candidate_dir(scan_dir_factory: Callable[..., Path]) -> Path:
     return scan_dir_factory("ZERO001_1", source_names=())
 
 
-# Fixtures: study-tree layouts
-
-
 @pytest.fixture
 def flat_root(tmp_path: Path) -> Path:
-    """``root/<scan>/`` with no ``derivatives/`` at all."""
+    """root/<scan>/"""
     root = tmp_path / "flat"
     for name in ("AAA111_1", "AAA111_2", "BBB222_1"):
         build_scan_dir(root / name, with_work=True)
@@ -387,7 +368,7 @@ def flat_root(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def deriv_root(tmp_path: Path) -> Path:
-    """``root/derivatives/tongue-seg/<scan>/`` plus a decoy scan dir at ``root/``."""
+    """root/derivatives/tongue-seg/<scan>/, and one scan folder in root that must not be found."""
     root = tmp_path / "study"
     deriv = root / "derivatives" / "tongue-seg"
     for name in ("CCC333_1", "DDD444_2"):
@@ -398,7 +379,7 @@ def deriv_root(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def bids_root(tmp_path: Path) -> Path:
-    """``root/derivatives/tongue-seg/<sub>/<sub>_<ses>/``, two levels deep."""
+    """root/derivatives/tongue-seg/<sub>/<sub>_<ses>/"""
     root = tmp_path / "bids"
     deriv = root / "derivatives" / "tongue-seg"
     build_scan_dir(deriv / "sub-001" / "sub-001_ses-01")
@@ -408,7 +389,7 @@ def bids_root(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def single_scan_root(scan_dir_factory: Callable[..., Path]) -> Path:
-    """The root *is* the scan dir."""
+    """root is the scan folder."""
     return scan_dir_factory("SOLO001_1", with_work=True)
 
 

@@ -1,4 +1,4 @@
-"""Review flags for a finished run, written to details/qc/flags.json."""
+"""Flags of a finished run, in details/qc/flags.json."""
 from __future__ import annotations
 
 import csv
@@ -27,8 +27,9 @@ def template_labels(config: LatsConfig) -> Path | None:
 
 
 def shape(lab, affine, plane=None):
-    """Superior longitudinal cover of the dorsum, inferior longitudinal side ratio and how much higher its right side lies
-    (median over the coronal slices both share), genioglossus offset (RAS order)."""
+    """Shape checks (labels in RAS order): percent of the top of the tongue that is superior longitudinal, smaller
+    over larger side of inferior longitudinal, height of its right side above its left (mm), and distance of
+    genioglossus from the midline (mm)."""
     fg = lab > 0
     cols = fg.any(2)
     top = lab.shape[2] - 1 - np.argmax(fg[:, :, ::-1], axis=2)
@@ -46,7 +47,7 @@ def shape(lab, affine, plane=None):
 
 
 def unpaired_pct(lab, affine, plane, zooms, mm=3.0):
-    """Share of the tongue farther than mm from the tongue mirrored across the midline plane."""
+    """Percent of the tongue more than mm away from its mirror image."""
     from scipy import ndimage as ndi
 
     fg = lab > 0
@@ -61,7 +62,7 @@ def unpaired_pct(lab, affine, plane, zooms, mm=3.0):
 
 
 def tongue_in_scan(lab, affine, reg_affine, native_affine, image) -> float:
-    """Share of the template tongue that the SST-to-crop and template-to-native affines place inside a session's scan."""
+    """Share of the template tongue that lies inside a session's scan."""
     scan = nib.load(str(image))
     m = np.linalg.inv(scan.affine) @ ants_affine_ras(str(native_affine)) @ ants_affine_ras(str(reg_affine)) @ affine
     v = np.argwhere(lab > 0) @ m[:3, :3].T + m[:3, 3]

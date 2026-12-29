@@ -1,17 +1,15 @@
-"""Tempered Bayes: the network's probabilities, tempered, times a prior from the registered atlases' votes."""
+"""Combine the network's probabilities with the votes of the registered atlases."""
 from __future__ import annotations
 
 import numpy as np
 
-TURNED = 25.0      # degrees between the network's and the atlases' muscles above which the atlases name the muscles
+TURNED = 25.0  # above this angle (degrees) between network and atlases, the atlases name the muscles
 
 
 def tempered_bayes(probs, votes, temperature=1.5, eps=0.01):
-    """probs: the network softmax [background, 1..K]; votes: per voxel, how many atlases gave each of those classes.
+    """q = probs^(1/T) x (votes + eps), normalised. Without votes, the network decides.
 
-    q = probs^(1/T) x prior, prior = (votes + eps) normalised, then q normalised. Without votes the prior is uniform and
-    the network decides. Returns (argmax labels, q).
-    """
+    probs: network softmax, background first. votes: number of atlases per class. Returns (labels, q)."""
     net = np.clip(np.asarray(probs, np.float32), 0, None)
     net /= np.maximum(net.sum(-1, keepdims=True), 1e-9)
     prior = np.asarray(votes, np.float32) + eps
@@ -22,8 +20,8 @@ def tempered_bayes(probs, votes, temperature=1.5, eps=0.01):
 
 
 def degrees_apart(labels, votes, affine, least=50):
-    """Angle between the network's and the atlases' (most votes) line from the middle of superior longitudinal to the middle
-    of genioglossus; NaN where either has under ``least`` voxels of one of the two, or both in one place."""
+    """Angle in degrees between the network and the atlases, of the line from the middle of superior longitudinal to
+    the middle of genioglossus. NaN if either muscle has fewer than least voxels."""
     def line(lab):
         sl, gg = np.argwhere(lab == 2), np.argwhere(lab == 4)
         if min(len(sl), len(gg)) < least:
@@ -34,10 +32,10 @@ def degrees_apart(labels, votes, affine, least=50):
 
 
 def atlas_muscles(labels, tongue_prob, votes, affine, temperature=1.5, eps=0.01):
-    """For a network that has the muscles turned round: the atlases alone name the muscles (most votes, or those of the
-    nearest voxel with any). Tongue against background is tempered Bayes on the two. What the network calls inferior
-    longitudinal or genioglossus above the tongue of most atlases gets tongue probability 0 but keeps a label, so that
-    autofix drops it after the dark cut, not before. Returns (labels, q) like tempered_bayes."""
+    """Labels for a network that has the muscles turned round. The atlases name the muscles by most votes, and
+    network and atlases still decide together what is tongue. Inferior longitudinal and genioglossus of the
+    network above the tongue of most atlases get tongue probability 0. They keep their label, because autofix
+    must drop them after the dark cut. Returns (labels, q)."""
     from scipy import ndimage as ndi
     votes, tongue = np.asarray(votes), np.sum(votes[..., 1:], -1, dtype=np.float32)
     up = int(np.argmax(np.abs(affine[2, :3])))

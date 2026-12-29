@@ -1,4 +1,4 @@
-"""Per-timepoint label volumes and long-format CSV aggregation."""
+"""Label volumes per session and the summary tables."""
 from __future__ import annotations
 
 from nipype.interfaces.utility import Function
@@ -14,7 +14,7 @@ def _stats_for_timepoint(
     labels_file: str,
     output_dir: str,
 ) -> str:
-    """Count label volumes in one timepoint's native space."""
+    """Label volumes of one session in native space."""
     from pathlib import Path as _P
 
     import nibabel as nib
@@ -56,7 +56,7 @@ def _aggregate(
     timepoint_images: list,
     output_dir: str,
 ) -> tuple[str, str]:
-    """Merge per-timepoint stats + jacobian volumes into two CSVs."""
+    """Write volumes.csv and longitudinal.csv."""
     import csv
     from pathlib import Path as _P
 
@@ -67,7 +67,7 @@ def _aggregate(
     od.mkdir(parents=True, exist_ok=True)
 
     def _read(path):
-        """Parse a '<id>\\t<name>\\t<v1>[\\t<v2>]' file into {id: (name, v1, v2)}."""
+        """{id: (name, v1, v2)} from a tab-separated file."""
         rows = {}
         for line in _P(path).read_text().splitlines():
             parts = line.split("\t")
@@ -78,7 +78,6 @@ def _aggregate(
             rows[lid] = (parts[1], float(parts[2]), v2)
         return rows
 
-    # SST-space reference volumes.
     sst_img = nib.load(sst_labels)
     sst_data = np.rint(sst_img.get_fdata()).astype(int)
     sst_vox = float(abs(np.linalg.det(sst_img.affine[:3, :3])))
@@ -96,7 +95,6 @@ def _aggregate(
     seg_rows = [_read(p) for p in stats_files]
     jac_rows = [_read(p) for p in jacobian_files] if jacobian_files else []
 
-    # volumes.csv
     volumes_path = od / "volumes.csv"
     fields = [
         "timepoint", "subject_id", "input", "label_id", "label",
@@ -107,7 +105,6 @@ def _aggregate(
     for idx, seg in enumerate(seg_rows):
         jac = jac_rows[idx] if idx < len(jac_rows) else {}
         image_name = _P(timepoint_images[idx]).name if idx < len(timepoint_images) else ""
-        # Whole-tongue totals (label_id 0) for the per-muscle fractions.
         whole_seg = seg.get(0, (None, None, None))[1]
         whole_jac_entry = jac.get(0)
         whole_jac = whole_jac_entry[1] if whole_jac_entry else None
@@ -143,8 +140,7 @@ def _aggregate(
         w.writeheader()
         w.writerows(records)
 
-    # longitudinal.csv
-    # Change from tp00 comes from the Jacobian; seg_volume_mm3 is each session's label volume.
+    # change since the first session comes from the Jacobian
     long_path = od / "longitudinal.csv"
     long_fields = [
         "timepoint", "subject_id", "label_id", "label",
@@ -161,7 +157,7 @@ def _aggregate(
         b_jac = baseline_jac.get(lid)
         jac_pct = (100.0 * (jac_v - b_jac) / b_jac
                    if (jac_v is not None and b_jac) else None)
-        # exp(mean log J) - 1: size against the SST, including log|det A_i|; not change from tp00.
+        # size against the template, not change since the first session
         log_pct = (100.0 * (np.exp(float(r["mean_logjac"])) - 1.0)
                    if r["mean_logjac"] else None)
         long_records.append({
@@ -185,7 +181,6 @@ def _aggregate(
 
 
 def build_stats(config: LatsConfig) -> pe.MapNode:
-    """MapNode over timepoints. Caller wires ``warped_labels``, ``labels_file``."""
     node = pe.MapNode(
         Function(
             input_names=["timepoint_idx", "warped_labels", "labels_file", "output_dir"],
@@ -201,7 +196,6 @@ def build_stats(config: LatsConfig) -> pe.MapNode:
 
 
 def build_aggregate(config: LatsConfig) -> pe.Node:
-    """Join node writing volumes.csv and longitudinal.csv."""
     node = pe.Node(
         Function(
             input_names=[

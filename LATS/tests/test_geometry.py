@@ -1,4 +1,3 @@
-"""Analytic tests of the shape descriptors."""
 from __future__ import annotations
 
 import numpy as np
@@ -8,7 +7,7 @@ from lats.utils import geometry as g
 
 
 def _ellipsoid(shape, semi_axes, spacing=(1.0, 1.0, 1.0)):
-    """Boolean ellipsoid centred in an array of ``shape``."""
+    """Ellipsoid in the middle of an array."""
     grids = [
         (np.arange(n) - (n - 1) / 2.0) * s
         for n, s in zip(shape, spacing)
@@ -23,8 +22,6 @@ def _affine(spacing=(1.0, 1.0, 1.0)):
     aff[0, 0], aff[1, 1], aff[2, 2] = spacing
     return aff
 
-
-# surface area & sphericity
 
 def test_sphere_surface_area_matches_analytic():
     r = 20.0
@@ -50,14 +47,12 @@ def test_sphere_area_does_not_depend_on_voxel_size():
 
 
 def test_sphericity_of_cube_is_known():
-    # A cube's sphericity is pi^(1/3) (6)^(2/3) / 6 = 0.8060
+    # a cube: pi^(1/3) 6^(2/3) / 6 = 0.8060
     side = 30.0
     vol = side ** 3
     area = 6 * side ** 2
     assert abs(g.sphericity(vol, area) - 0.80599) < 1e-4
 
-
-# inertia
 
 def test_sphere_is_isotropic():
     mask = _ellipsoid((48, 48, 48), (18.0, 18.0, 18.0))
@@ -70,7 +65,6 @@ def test_ellipsoid_axis_lengths_and_ratios():
     a, b, c = 30.0, 20.0, 10.0
     mask = _ellipsoid((80, 80, 80), (a, b, c))
     d = g.inertia_descriptors(g.voxel_world_coords(mask, _affine()))
-    # Equivalent-ellipsoid full axis lengths should recover 2a, 2b, 2c.
     for got, want in zip(
         (d["pc1_length_mm"], d["pc2_length_mm"], d["pc3_length_mm"]),
         (2 * a, 2 * b, 2 * c),
@@ -85,12 +79,10 @@ def test_centroid_is_recovered():
     mask[5:9, 10:14, 2:6] = True
     aff = _affine((2.0, 2.0, 2.0))
     d = g.inertia_descriptors(g.voxel_world_coords(mask, aff))
-    assert abs(d["centroid_x_mm"] - 13.0) < 1e-6   # (5+8)/2 * 2
+    assert abs(d["centroid_x_mm"] - 13.0) < 1e-6
     assert abs(d["centroid_y_mm"] - 23.0) < 1e-6
     assert abs(d["centroid_z_mm"] - 7.0) < 1e-6
 
-
-# roughness / profiles
 
 def test_polynomial_is_perfectly_detrended():
     x = np.linspace(0, 10, 60)
@@ -99,7 +91,7 @@ def test_polynomial_is_perfectly_detrended():
 
 
 def test_sinusoidal_roughness_recovers_amplitude():
-    # RMS of A*sin over whole periods is A/sqrt(2).
+    # RMS of a sine is its amplitude over sqrt(2)
     x = np.linspace(0, 60, 400)
     amp = 1.5
     y = amp * np.sin(2 * np.pi * x / 10.0)
@@ -124,14 +116,13 @@ def test_curvature_of_a_circle_is_one_over_r():
 
 
 def test_curvature_end_trim_removes_the_boundary_artefact():
-    # Untrimmed, the smoothed profile's ends show spurious curvature.
     r = 50.0
     s = np.linspace(-20.0, 20.0, 201)
     z = np.sqrt(r ** 2 - s ** 2)
     _, untrimmed_mean, untrimmed_max, _ = g.curvature_1d(s, z, smooth_sigma=1.0, trim=0)
     _, mean_k, max_k, _ = g.curvature_1d(s, z, smooth_sigma=1.0)
-    assert untrimmed_max > 5 * (1.0 / r)        # the artefact is real and large
-    assert max_k < 1.5 * (1.0 / r)              # and the trim removes it
+    assert untrimmed_max > 5 * (1.0 / r)
+    assert max_k < 1.5 * (1.0 / r)
     assert abs(mean_k - 1.0 / r) < abs(untrimmed_mean - 1.0 / r)
 
 
@@ -140,11 +131,9 @@ def test_arc_length_of_a_circle_segment():
     s = np.linspace(-20.0, 20.0, 401)
     z = np.sqrt(r ** 2 - s ** 2)
     _, _, _, length = g.curvature_1d(s, z, smooth_sigma=1.0)
-    expected = 2 * r * np.arcsin(20.0 / r)      # 2*r*theta
+    expected = 2 * r * np.arcsin(20.0 / r)  # 2 r theta
     assert abs(length - expected) / expected < 0.01, (length, expected)
 
-
-# height maps
 
 def test_rugosity_of_flat_surface_is_one():
     grid = np.full((20, 20), 5.0)
@@ -165,18 +154,16 @@ def test_surface_roughness_zero_on_smooth_quadratic():
 
 def test_superior_height_map_finds_the_top():
     mask = np.zeros((10, 12, 14), dtype=bool)
-    mask[3:6, 4:8, 2:9] = True          # top SI index is 8
+    mask[3:6, 4:8, 2:9] = True  # the top is at index 8
     heights = g.superior_height_map(mask, lr_axis=0, si_axis=2, ap_axis=1,
                                     zooms=(1.0, 1.0, 2.0))
-    assert np.nanmax(heights) == pytest.approx(16.0)   # 8 * 2.0mm
+    assert np.nanmax(heights) == pytest.approx(16.0)  # 8 x 2 mm
     assert np.isnan(heights[0, 0])
 
 
-# midline / lateralisation
-
 def test_lateralise_splits_a_symmetric_object_evenly():
     labels = np.zeros((40, 20, 20), dtype=int)
-    labels[10:30, 5:15, 5:15] = 4          # symmetric about x index 19.5
+    labels[10:30, 5:15, 5:15] = 4  # symmetric about x = 19.5
     aff = _affine()
     point, normal = g.midline_plane(labels, aff, midline_label=4)
     assert np.allclose(normal, [1.0, 0.0, 0.0])
@@ -189,8 +176,8 @@ def test_lateralise_splits_a_symmetric_object_evenly():
 
 def test_lateralise_detects_asymmetry():
     labels = np.zeros((40, 20, 20), dtype=int)
-    labels[10:30, 5:15, 5:15] = 4          # defines the midline
-    labels[30:34, 5:15, 5:15] = 1          # extra tissue on the right only
+    labels[10:30, 5:15, 5:15] = 4  # sets the midline
+    labels[30:34, 5:15, 5:15] = 1  # more tissue on the right
     aff = _affine()
     point, normal = g.midline_plane(labels, aff, midline_label=4)
     lat = g.lateralise(labels, aff, point, normal)
@@ -203,7 +190,6 @@ def test_midline_pca_mode_tolerates_rotation():
     labels[15:35, 8:22, 10:20] = 4
     aff = _affine()
     point, normal = g.midline_plane(labels, aff, midline_label=4, mode="pca")
-    # PCA picks the smallest extent (SI here); check the normal is unit and +R.
     assert abs(np.linalg.norm(normal) - 1.0) < 1e-9
     assert normal[0] >= 0.0
 

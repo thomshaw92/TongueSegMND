@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Command-line entry point for the Tongue-QC builder (see tongue_qc.build)."""
+"""Build the rating app (tongue_qc.build)."""
 
 from __future__ import annotations
 

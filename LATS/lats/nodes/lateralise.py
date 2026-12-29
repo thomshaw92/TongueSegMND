@@ -1,4 +1,4 @@
-"""Split SST labels about a mid-sagittal plane: left 100+id, right 200+id."""
+"""Split the template labels into left (100 + label) and right (200 + label)."""
 from __future__ import annotations
 
 from nipype.interfaces.utility import Function
@@ -17,7 +17,7 @@ def _lateralise_sst(
     threads: int = 1,
     midline_json: str = "",
 ) -> tuple[str, str]:
-    """Return (lateralised_labels_path, midline_json_path)."""
+    """Return (labels, midline json)."""
     import json
     from pathlib import Path as _P
 
@@ -92,7 +92,6 @@ def _lateralise_sst(
 
 
 def build_lateralise(config: LatsConfig) -> pe.Node:
-    """Return the lateralisation node. Caller wires ``sst_labels``."""
     node = pe.Node(
         Function(
             input_names=["sst_labels", "midline_label", "midline_mode", "output_dir", "sst_image", "threads",

@@ -69,10 +69,10 @@
           <div class="row"><button id="mlReset">Reset midline</button></div>
         </details>
         <div class="ctlrow"><label class="ctl"><input type="checkbox" id="dental"> Filling or dental work causing artefact</label></div>
-        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="tongueOnly"> Use the whole tongue only: the outline is right, the muscle labels are not</label></div>
+        <div class="ctlrow"><label class="ctl"><input type="checkbox" id="tongueOnly"> Use the whole tongue only (outline right, muscle labels wrong)</label></div>
         <div class="row"><button id="include" class="primary">Include: save labels and go to next (S)</button></div>
         <div class="row"><button id="editHere">Edit here (E)</button><button id="exclude">Exclude</button></div>
-        <div class="row" id="fixRow"><button id="needsFix">Needs a fix: save what is wrong and go to next</button></div>
+        <div class="row" id="fixRow"><button id="needsFix">Needs a fix: save labels and note, go to next</button></div>
         <div id="editPanel" hidden>
           <div class="row tools"><button data-tool="nav">Navigate (N)</button><button data-tool="paint">Paint (P)</button><button data-tool="erase">Erase (X)</button><button data-tool="erode">Erode</button><button data-tool="dilate">Dilate</button><button data-tool="fill">Artefact fill (F)</button><button class="info small" data-info="tools">i</button></div>
           <div class="row muscles" id="muscles"><button data-k="1" style="--c:230,38,38">1 vertical</button><button data-k="2" style="--c:38,204,64">2 sup-long</button><button data-k="3" style="--c:51,115,242">3 inf-long</button><button data-k="4" style="--c:250,204,26">4 genioglossus</button></div>
@@ -101,7 +101,7 @@
       <div class="cardhead"><h3>Inferior longitudinal, by piece</h3><button class="info small" data-info="outline">i</button></div>
       <div id="outlines" class="outlines"></div>
     </div>
-    <textarea id="notes" rows="3" placeholder="Notes, or what is wrong (use the piece numbers: remove piece 3, join 1 and 2). No names or dates."></textarea>
+    <textarea id="notes" rows="3" placeholder="Notes, for example: remove piece 3, join 1 and 2. No names or dates."></textarea>
     <div class="card">
       <div class="cardhead"><h3 id="qcTitle">QC</h3><button class="info small" data-info="qc">i</button></div>
       <table class="qc">
@@ -134,8 +134,8 @@
 
 <footer><p>Keys: 1 to 5 rate, Enter next step, H segmentation on/off, B before/after the fixes, S save, [ and ] previous and next,
 + and - one slice in the view under the mouse.
-Editing: E opens the tools, N navigate, P paint, X erase, 1 to 4 choose the muscle, Z, Cmd+Z or Ctrl+Z undo.
-Everything runs in your browser; files stay on this machine. Needs Chrome or Edge.</p></footer>
+Editing: E tools, N navigate, P paint, X erase, F artefact fill, 1 to 4 muscle, Z, Cmd+Z or Ctrl+Z undo.
+Files stay on this machine. Needs Chrome or Edge.</p></footer>
 
 <script type="module" src="js/app.js"></script>
 </body>

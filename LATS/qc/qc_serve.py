@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local rating server for a Tongue-QC build directory."""
+"""Local server for the rating app."""
 
 from __future__ import annotations
 
@@ -23,7 +23,6 @@ DEFAULT_CSV: Final[str] = "tongue_qc_ratings.csv"
 MAX_BODY_BYTES: Final[int] = 64 * 1024 * 1024
 PORT_SCAN_TRIES: Final[int] = 10
 
-#: Explicit content types; never rely on the platform mime database.
 CONTENT_TYPES: Final[dict[str, str]] = {
     ".html": "text/html; charset=utf-8",
     ".htm": "text/html; charset=utf-8",
@@ -46,12 +45,11 @@ CONTENT_TYPES: Final[dict[str, str]] = {
 
 
 def _log(msg: str) -> None:
-    """Timestamped line on stdout, flushed so it is useful under a pipe."""
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
 class RatingsStore:
-    """Thread-safe, crash-safe holder for the ratings CSV on disk."""
+    """Reads and writes the ratings CSV."""
 
     def __init__(self, path: Path) -> None:
         self._path = path
@@ -70,18 +68,17 @@ class RatingsStore:
         return self._saves
 
     def load(self) -> bytes | None:
-        """Current CSV bytes, or ``None`` if the file does not exist."""
         with self._lock:
             try:
                 return self._path.read_bytes()
             except FileNotFoundError:
                 return None
-            except OSError as exc:  # unreadable / racing deletion
+            except OSError as exc:
                 _log(f"WARN  could not read {self._path.name}: {exc}")
                 return None
 
     def save(self, text: str) -> int:
-        """Write *text* atomically, returning the number of bytes written."""
+        """Write the CSV in one step and return the number of bytes."""
         if not text.endswith("\n"):
             text += "\n"
         payload = text.encode("utf-8")
@@ -106,7 +103,7 @@ class RatingsStore:
 
 
 def _fsync_dir(directory: Path) -> None:
-    """Best-effort directory fsync so the rename itself is durable."""
+    """Make sure the rename is on disk."""
     try:
         fd = os.open(directory, os.O_RDONLY)
     except OSError:
@@ -120,7 +117,7 @@ def _fsync_dir(directory: Path) -> None:
 
 
 class QCRequestHandler(http.server.SimpleHTTPRequestHandler):
-    """Static file server for the build dir plus the two ``/api`` endpoints."""
+    """Serves the build folder and the two /api addresses."""
 
     protocol_version = "HTTP/1.1"
     server_version = "TongueQC"
@@ -130,7 +127,6 @@ class QCRequestHandler(http.server.SimpleHTTPRequestHandler):
         self._store = store
         super().__init__(*args, **kwargs)
 
-    # plumbing
     def guess_type(self, path: str | os.PathLike[str]) -> str:
         return CONTENT_TYPES.get(Path(path).suffix.lower(), "application/octet-stream")
 
@@ -138,7 +134,7 @@ class QCRequestHandler(http.server.SimpleHTTPRequestHandler):
         return self.server_version
 
     def log_message(self, fmt: str, *args: Any) -> None:
-        """Quiet by default: static 2xx/3xx traffic is noise, errors are not."""
+        """Log errors only."""
         line = fmt % args
         if " 200 " in line or " 304 " in line:
             return
@@ -169,8 +165,7 @@ class QCRequestHandler(http.server.SimpleHTTPRequestHandler):
             return False
         return True
 
-    # endpoints
-    def do_GET(self) -> None:  # noqa: N802  (stdlib naming)
+    def do_GET(self) -> None:  # noqa: N802
         try:
             if self.path.split("?", 1)[0] == "/api/load":
                 self._api_load()
@@ -180,8 +175,8 @@ class QCRequestHandler(http.server.SimpleHTTPRequestHandler):
                 return
             super().do_GET()
         except (BrokenPipeError, ConnectionResetError):
-            pass  # the browser navigated away mid-transfer
-        except Exception as exc:  # never let one bad request kill the server
+            pass
+        except Exception as exc:
             _log(f"ERROR GET {self.path}: {exc!r}")
             self._safe_error(500, "internal error")
 
@@ -223,15 +218,15 @@ class QCRequestHandler(http.server.SimpleHTTPRequestHandler):
             return
         raw = self._read_body()
         if raw is None:
-            return  # _read_body already answered with a 400
+            return
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
             self._bad_request("body is not valid UTF-8")
             return
         if not text.strip():
-            # An empty body would silently erase a session's work.
-            self._bad_request("refusing to write an empty CSV")
+            # an empty file would delete all ratings
+            self._bad_request("empty CSV, not saved")
             return
         try:
             n = self._store.save(text)
@@ -239,13 +234,13 @@ class QCRequestHandler(http.server.SimpleHTTPRequestHandler):
             _log(f"ERROR could not write {self._store.path}: {exc}")
             self._send_json(500, {"ok": False, "error": str(exc)})
             return
-        rows = max(text.count("\n") - 1, 0)  # minus the header
+        rows = max(text.count("\n") - 1, 0)  # without the header
         _log(f"saved {n} bytes / {rows} row{'' if rows == 1 else 's'} "
              f"-> {self._store.path.name} (save #{self._store.saves})")
         self._send_json(200, {"ok": True, "bytes": n})
 
     def _read_body(self) -> bytes | None:
-        """Read exactly ``Content-Length`` bytes, or answer 400 and return None."""
+        """Read the request body, or answer 400 and return None."""
         raw_len = self.headers.get("Content-Length")
         if raw_len is None:
             self._bad_request("missing Content-Length")
@@ -273,7 +268,6 @@ class QCRequestHandler(http.server.SimpleHTTPRequestHandler):
         self._send_json(400, {"ok": False, "error": why})
 
     def _safe_error(self, code: int, why: str) -> None:
-        """Send an error only if the response has not already begun."""
         try:
             self._send_json(code, {"ok": False, "error": why})
         except Exception:
@@ -281,21 +275,21 @@ class QCRequestHandler(http.server.SimpleHTTPRequestHandler):
 
 
 def _bind(handler: Any, host: str, port: int) -> tuple[http.server.ThreadingHTTPServer, int]:
-    """Bind on the first free port in ``[port, port + PORT_SCAN_TRIES)``."""
+    """Bind to the first free port, counting up from port."""
     last: OSError | None = None
     for candidate in range(port, port + PORT_SCAN_TRIES):
         try:
             httpd = http.server.ThreadingHTTPServer((host, candidate), handler)
         except OSError as exc:
-            if exc.errno not in (48, 98, 10048):  # EADDRINUSE across platforms
+            if exc.errno not in (48, 98, 10048):  # address in use (Mac, Linux, Windows)
                 raise
             last = exc
             continue
         httpd.daemon_threads = True
         return httpd, candidate
     raise SystemExit(
-        f"could not bind {host}:{port}-{port + PORT_SCAN_TRIES - 1} ({last}). "
-        "Another qc_serve.py is probably already running -- use --port."
+        f"no free port on {host} from {port} to {port + PORT_SCAN_TRIES - 1} ({last}). "
+        "Choose another one with --port."
     )
 
 
@@ -306,24 +300,24 @@ def _banner(url: str, directory: Path, csv_path: Path) -> None:
     print(bar)
     print(f"  Open:      {url}")
     print(f"  Serving:   {directory}")
-    print(f"  Ratings:   {csv_path}   (atomic writes, .bak on first overwrite)")
+    print(f"  Ratings:   {csv_path}")
     if not (directory / APP_HTML).exists():
-        print(f"  WARNING:   {APP_HTML} not found here -- is this a build dir?")
-    print(f"{bar}\n  Ctrl-C to stop. Ratings are checkpointed after every scan.\n{bar}\n",
+        print(f"  WARNING:   no {APP_HTML} in this folder")
+    print(f"{bar}\n  Press Ctrl-C to stop. Ratings are saved after every change.\n{bar}\n",
           flush=True)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="qc_serve.py",
-        description="Serve a Tongue-QC build and checkpoint ratings to disk.",
+        description="Open the rating app and save the ratings to disk.",
     )
     p.add_argument("--dir", type=Path, default=Path("."),
-                   help="build directory to serve (default: the current directory)")
+                   help="folder of the build (default: the current folder)")
     p.add_argument("--port", type=int, default=DEFAULT_PORT,
                    help=f"port on 127.0.0.1 (default: {DEFAULT_PORT})")
     p.add_argument("--csv", type=Path, default=Path(DEFAULT_CSV),
-                   help=f"ratings CSV, relative to --dir unless absolute "
+                   help=f"ratings CSV, a name in --dir or a full path "
                         f"(default: {DEFAULT_CSV})")
     p.add_argument("--no-open", action="store_true",
                    help="do not open a browser window")
@@ -334,27 +328,26 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     directory = args.dir.expanduser().resolve()
     if not directory.is_dir():
-        raise SystemExit(f"not a directory: {directory}")
+        raise SystemExit(f"no such folder: {directory}")
     csv_arg = args.csv.expanduser()
     csv_path = (csv_arg if csv_arg.is_absolute() else directory / csv_arg).resolve()
 
     store = RatingsStore(csv_path)
     handler = partial(QCRequestHandler, store=store, directory=str(directory))
-    host = "127.0.0.1"  # loopback only
+    host = "127.0.0.1"  # this computer only
     httpd, port = _bind(handler, host, args.port)
 
     url = f"http://{host}:{port}/{APP_HTML}"
     _banner(url, directory, csv_path)
 
     if not args.no_open:
-        # Defer slightly so the banner is on screen before the browser steals focus.
         threading.Timer(0.4, webbrowser.open, args=(url,)).start()
 
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print()
-        _log(f"stopping ({store.saves} checkpoint(s) written)")
+        _log(f"stopped after {store.saves} save(s)")
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -364,5 +357,5 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except socket.error as exc:  # pragma: no cover - environment dependent
+    except socket.error as exc:  # pragma: no cover
         raise SystemExit(f"network error: {exc}") from exc

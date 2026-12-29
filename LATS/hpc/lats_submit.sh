@@ -5,8 +5,8 @@ usage() {
   cat <<'EOF'
 Usage: lats_submit.sh -l LIST -i IMAGE.sif [options] [-- LATS options]
 
-Submit one Slurm array task per line of a list made by lats_make_lists.sh.
-Each task runs lats_task.sh, which runs LATS in the Apptainer image.
+Submit a list from lats_make_lists.sh as a Slurm array, one task per line. Each
+task runs LATS in the Apptainer image, through lats_task.sh.
 
 Required:
   -l, --list FILE          longitudinal.tsv or cross-sectional.tsv
@@ -15,34 +15,29 @@ Required:
 Slurm:
   -p, --partition NAME
   -A, --account NAME
-  -c, --cpus N             CPUs per run (default: 8; 1 with --qa), used by every step
-                           (LATS runs with -c MultiProc -j N); a repeated run can differ
-                           slightly, so keep each person's sessions in one run
+  -c, --cpus N             CPUs per run (default: 8, with --qa 1)
   -m, --mem SIZE           memory per run (default: 16G)
   -t, --time T             time limit per run (default: 08:00:00)
   -P, --max-parallel N     runs at once (default: 20)
   -J, --job-name NAME      (default: lats)
       --tasks SPEC         which lines to run, as a Slurm array range such as
                            1-50 or 3,7,12 (default: all lines)
-      --logs DIR           Slurm logs and the frozen copy of the list
+      --logs DIR           folder for the Slurm logs and a copy of the list
                            (default: ./lats_logs)
       --sbatch-args STR    extra sbatch options, e.g. "--qos=long --mail-type=FAIL"
-      --qa DIR             QA mode: re-apply the corrected template labels in DIR
-                           (a list made with lats_make_lists.sh --qa) instead of a full run
+      --qa DIR             apply the corrected template labels in DIR to finished runs
+                           (list from lats_make_lists.sh --qa)
       --dry-run            print the sbatch command and submit nothing
   -h, --help               show this help
 
 LATS options: everything after "--" replaces the default
   -M T1w -n --prior-refine
--o, -j and the images are set per run, so leave them out.
+Leave out -o, -j and the images, they are set per run.
 
-The list is copied into the logs folder at submission and the tasks read that
-copy, so remaking the lists does not change a running job. A finished run
-(its folder has its *_flags.json) is skipped, so resubmitting a list only
-redoes the missing runs; a finished run from an older LATS is moved into the
-current layout. With --qa, a run is skipped when details/qa_applied.json matches
-the QA labels and their record; a run whose re-apply failed is redone with
---qa, as a submit without --qa refuses a folder that has been through QA.
+The tasks read a copy of the list in the logs folder. New lists do not change a
+running job. Finished runs (with a *_flags.json) are skipped. To redo missing or
+failed runs, submit the same list again. With --qa, runs with these QA labels
+already applied are skipped.
 EOF
 }
 
@@ -89,7 +84,7 @@ cpus=${cpus:-$([ -n "$qa" ] && echo 1 || echo 8)}
 awk -F'\t' 'NF < 4 || ($2 != "longitudinal" && $2 != "cross-sectional") { exit 1 }' "$list" \
   || die "$list is not a list from lats_make_lists.sh"
 for a in "${lats_args[@]}"; do
-  case $a in -o|-o?*|--output-prefix|--output-prefix=*|-j|-j?*|--n-procs|--n-procs=*) die "LATS option $a is set per run; leave it out" ;; esac
+  case $a in -o|-o?*|--output-prefix|--output-prefix=*|-j|-j?*|--n-procs|--n-procs=*) die "LATS option $a is set per run, leave it out" ;; esac
 done
 [ ${#lats_args[@]} -gt 0 ] || die "no LATS options after --"
 [ -z "$qa" ] || { [ -d "$qa" ] || die "no such QA directory: $qa"; qa=$(cd "$qa" && pwd -P); }
@@ -113,7 +108,7 @@ if [ -n "$extra" ]; then
 fi
 cmd+=("$task" "$frozen" "$sif" "${lats_args[@]}")
 
-echo "list: $list ($n runs; submitting lines $tasks, at most $maxpar at once)"
+echo "list: $list ($n runs, submitting lines $tasks, at most $maxpar at once)"
 if [ "$dry" = 1 ]; then
   echo "dry run, nothing submitted or written. Command:"
   printf '%q ' "${cmd[@]}"
@@ -126,5 +121,5 @@ cp "$list" "$frozen"
 jobid=$("${cmd[@]}")
 jobid=${jobid%%;*}
 echo "submitted array job $jobid"
-echo "frozen list: $frozen"
+echo "copy of the list: $frozen"
 echo "logs: $logs/${name}_${jobid}_<line>.out"

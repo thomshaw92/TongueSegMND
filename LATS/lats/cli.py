@@ -1,4 +1,4 @@
-"""LATS command-line interface."""
+"""LATS command line."""
 from __future__ import annotations
 
 import argparse
@@ -22,34 +22,34 @@ LOG = logging.getLogger("lats")
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="lats",
-        description="Longitudinal Automatic Tongue Segmentation: single-subject "
-                    "template, segment once, propagate labels, log-Jacobian volumes.",
+        description="Segment the tongue muscles in all MRI sessions of one person, "
+                    "through a single-subject template.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     p.add_argument("images", nargs="*", type=Path,
-                   help="one image per timepoint, in acquisition order")
+                   help="one image per session, in order of acquisition")
     p.add_argument("-o", "--output-prefix", type=Path, required=False,
-                   help="output directory")
+                   help="output folder")
 
     seg = p.add_argument_group("segmenter")
     seg.add_argument("-M", "--modality", default="T1w", choices=MODALITIES,
-                     help="input modality (selects the segmenter's template)")
+                     help="contrast of the images")
     seg.add_argument("-R", "--runtime", default="auto", choices=RUNTIMES,
-                     help="how to invoke the tongue segmenter")
+                     help="how to run the tongue segmenter")
     seg.add_argument("--container", default=None,
-                     help="docker image tag or path to an apptainer .sif")
+                     help="docker image or apptainer .sif")
     seg.add_argument("--pipeline", type=Path,
                      default=(Path(os.environ["LATS_PIPELINE"])
                               if os.environ.get("LATS_PIPELINE") else None),
-                     help="run_tongue_pipeline.py, for --runtime native "
-                          "(defaults to $LATS_PIPELINE, set inside the container)")
+                     help="path to run_tongue_pipeline.py, for --runtime native "
+                          "(or set $LATS_PIPELINE)")
     seg.add_argument("--assets", type=Path, default=None,
-                     help="override the segmenter's asset directory")
+                     help="other folder with the segmenter's assets")
     seg.add_argument("--container-args", default="",
-                     help="extra args spliced into the docker/apptainer command, "
+                     help="extra arguments for docker or apptainer, "
                           "e.g. '--platform linux/amd64'")
     seg.add_argument("--no-postproc", action="store_true",
-                     help="skip the segmenter's anatomical clean-up")
+                     help="skip the segmenter's own clean-up of the labels")
 
     tmpl = p.add_argument_group("template")
     tmpl.add_argument("-i", "--template-iterations", type=int, default=2,
@@ -62,82 +62,70 @@ def _build_parser() -> argparse.ArgumentParser:
                       help="AMTC2 -q")
     pre = p.add_argument_group("preprocessing")
     pre.add_argument("-n", "--n4", action="store_true",
-                     help="N4 bias-field correction on each session before "
-                          "registration to the template")
+                     help="N4 bias correction of each session")
     pre.add_argument("--denoise", action="store_true",
-                     help="DenoiseImage (Rician) on each session, after N4 (off by default: "
-                          "the segmenter was trained on images that were not denoised)")
+                     help="DenoiseImage (Rician) on each session, after N4. "
+                          "The segmenter was trained without denoising")
     pre.add_argument("--no-crop-n4", action="store_true",
-                     help="disable the second, tongue-local N4 on the crop "
-                          "(on by default)")
+                     help="skip the second N4, on the tongue crop")
     pre.add_argument("--crop-denoise", action="store_true",
-                     help="also denoise the crop and QC image (off by default, as --denoise)")
+                     help="denoise the tongue crop and the QC image")
     pre.add_argument("--isotropic-mm", type=float, default=1.0,
-                     help="resample the crop and QC image to this isotropic mm; must equal the segmenter "
-                          "template's spacing (default 1.0; 0 disables)")
+                     help="voxel size (mm) of the tongue crop and the QC image. Must be the same as in the "
+                          "segmenter's template (0: no resampling)")
     pre.add_argument("--no-qc-preproc", action="store_true",
-                     help="QC/native image stays raw instead of being re-preprocessed "
-                          "(whole+local N4, isotropic; on by default)")
+                     help="use the original image for QC, without N4 and resampling")
 
     reg = p.add_argument_group("registration")
     reg.add_argument("--reg-transform", default="s",
-                     help="antsRegistrationSyN.sh -t for SST->timepoint")
+                     help="antsRegistrationSyN.sh -t, template to session")
 
     pri = p.add_argument_group("template labels")
     pri.add_argument("--prior-refine", action="store_true",
-                     help="atlas step (T1w only): register the manually labelled atlas tongues to the template and "
-                          "label each voxel by the network's probabilities, tempered (T 1.5), times the atlases' votes; "
-                          "can add and remove tongue. An atlas that misses the network tongue (Dice < 0.5) is registered "
-                          "again from the network tongue's centre, and left out if it still misses. Needs a segmenter "
-                          "that supports --save-probs")
+                     help="atlas step (T1w only): combine the network's probabilities with the labels of the "
+                          "hand-labelled atlases. Needs a segmenter with --save-probs")
     pri.add_argument("--no-autofix", dest="autofix", action="store_false",
-                     help="skip the automatic template and session fixes (superior longitudinal cap, thin and "
-                          "clip, tongue N4 and intensity trims, smoothing, stray pieces, one connected tongue)")
+                     help="skip the automatic label fixes")
     pri.add_argument("--sl-trim-layers", type=int, default=2,
-                     help="superior longitudinal intensity trim depth in voxel layers (default 2; 0 skips it)")
+                     help="depth of the intensity trim of superior longitudinal, in voxels (0: off)")
     pri.add_argument("--il-trim-layers", type=int, default=3,
-                     help="inferior longitudinal intensity trim depth in voxel layers (default 3; 0 skips it)")
+                     help="depth of the intensity trim of inferior longitudinal, in voxels (0: off)")
     pri.add_argument("--trim-sd", type=float, default=2.0,
-                     help="each trim keeps voxels within this many robust SDs of its muscle's interior (default 2)")
+                     help="the trims keep voxels within this many robust SDs of the muscle's interior")
     pri.add_argument("--prob-cut", type=float, default=0.99,
-                     help="drop template tongue whose tongue probability (1 - background) is below this (default 0.99; "
-                          "0 turns it off). Needs a segmenter that supports --save-probs")
+                     help="remove template tongue below this tongue probability (0: off). "
+                          "Needs a segmenter with --save-probs")
     pri.add_argument("--dark-sd", type=float, default=3.0,
-                     help="remove thick dark tongue joined to the outside, below the tongue median minus this many robust "
-                          "SDs (default 3; 0 turns it off)")
+                     help="remove thick dark regions at the edge of the tongue, this many robust SDs below its "
+                          "median (0: off)")
     pri.add_argument("--dark-on", choices=("n4", "template"), default="n4",
-                     help="image the dark cut measures: n4, the template bias-corrected within the tongue (default), or "
-                          "template, the template itself, where a dark front stays dark instead of being evened out")
+                     help="image for the dark cut: the template after N4 within the tongue (n4), or the template "
+                          "itself (template)")
     pri.add_argument("--no-side-shave", dest="side_shave", action="store_false",
-                     help="keep the outermost side voxel of vertical and superior longitudinal (removed by default)")
+                     help="keep the outermost side voxels of vertical and superior longitudinal")
     pri.add_argument("--atlas-dir", type=Path,
                      default=(Path(os.environ["LATS_ATLAS_DIR"])
                               if os.environ.get("LATS_ATLAS_DIR") else None),
-                     help="directory with the atlases, <id>_T1w.nii.gz and <id>_labels.nii.gz "
-                          "(defaults to $LATS_ATLAS_DIR)")
+                     help="folder with the atlases, <id>_T1w.nii.gz and <id>_labels.nii.gz "
+                          "(or set $LATS_ATLAS_DIR)")
 
     qa = p.add_argument_group("QA")
     qa.add_argument("--qa-labels", type=Path, default=None,
-                    help="corrected template labels from the QA app (derivatives/lats-qa); re-applies them to the "
-                         "sessions of the finished run in -o, reusing its template and registrations, and uses the "
-                         "midline saved with them. The original run's outputs are kept in details/pre_qa/; a later re-apply "
-                         "replaces the previous re-apply's outputs")
+                    help="template labels from the QA app (derivatives/lats-qa), applied to all sessions of the "
+                         "finished run in -o without new registrations. The original outputs are kept in "
+                         "details/pre_qa/")
     qa.add_argument("--refix", action="store_true",
-                    help="runs the template's automatic fixes again with this LATS on the finished run in -o and maps "
-                         "them to the sessions, reusing its template and registrations (for runs made before the fixes "
-                         "changed); the original run's outputs are kept in details/pre_qa/ as with --qa-labels. The fix "
-                         "settings must match the original run's, except --dark-sd and --dark-on")
+                    help="repeat the label fixes on the finished run in -o without new registrations, for runs from "
+                         "an older LATS. The original outputs are kept in details/pre_qa/. Use the settings of the "
+                         "original run, except --dark-sd and --dark-on")
     lat = p.add_argument_group("lateralisation")
     lat.add_argument("--midline-label", type=int, default=4,
-                     help="label whose centroid defines the midline "
-                          "(4 = genioglossus, the bottom-most)")
+                     help="label for the centroid of the midline (4: genioglossus)")
     lat.add_argument("--midline-mode", default="mirror",
                      choices=("mirror", "centroid", "pca"),
-                     help="'mirror' registers the template to its left-right mirror image "
-                          "and splits at the plane halfway between them; 'centroid' uses "
-                          "the canonical Right axis through the --midline-label centroid; "
-                          "'pca' takes the normal from the tongue's least-elongated "
-                          "principal axis")
+                     help="mirror: plane halfway between the template and its left-right mirror image. "
+                          "centroid: sagittal plane through the centroid of --midline-label. "
+                          "pca: plane at right angles to the shortest axis of the tongue")
 
     exe = p.add_argument_group("execution")
     exe.add_argument("-c", "--plugin", default="Linear",
@@ -145,22 +133,21 @@ def _build_parser() -> argparse.ArgumentParser:
     exe.add_argument("-j", "--n-procs", type=int, default=2,
                      help="threads for ANTs and the segmenter")
     exe.add_argument("-b", "--keep-tmp", action="store_true",
-                     help="keep the nipype working tree")
+                     help="keep the nipype working folder")
     exe.add_argument("--overwrite", action="store_true",
-                     help="delete an earlier run's outputs in -o first; without it, a full run refuses a folder "
-                          "that holds a finished run")
+                     help="delete the outputs of an earlier run in -o first")
     exe.add_argument("--no-jacobian", action="store_true",
-                     help="skip log-Jacobian volume estimation")
+                     help="skip the log-Jacobian volumes")
     exe.add_argument("--no-shape", action="store_true",
-                     help="skip shape descriptors and lateralisation")
+                     help="skip shape measures and lateralisation")
     exe.add_argument("--no-meshes", action="store_true",
-                     help="skip per-label STL export of the SST")
+                     help="skip the STL meshes")
     exe.add_argument("--no-qc", action="store_true",
-                     help="skip per-timepoint QC montages")
+                     help="skip the QC montages")
     exe.add_argument("--check-deps", action="store_true",
-                     help="report missing dependencies and exit")
+                     help="list missing dependencies and exit")
     exe.add_argument("--dry-run", action="store_true",
-                     help="build the workflow and print the stage graph, then exit")
+                     help="print the steps of the workflow and exit")
     exe.add_argument("-v", "--verbose", action="store_true", help="INFO log level")
     exe.add_argument("-z", "--debug", action="store_true", help="DEBUG log level")
     return p
@@ -170,7 +157,6 @@ def _config_from_args(args) -> LatsConfig:
     timepoints = [Timepoint(index=i, image=img.resolve())
                   for i, img in enumerate(args.images)]
     return LatsConfig(
-        # None only in a standalone `--check-deps` probe (which never uses it).
         output_prefix=(args.output_prefix.resolve() if args.output_prefix else Path.cwd()),
         timepoints=timepoints,
         modality=args.modality,
@@ -213,13 +199,12 @@ def _config_from_args(args) -> LatsConfig:
         dark_sd=args.dark_sd,
         dark_on=args.dark_on,
         side_shave=args.side_shave,
-        # absolute, because Nipype runs each node in its own working directory
+        # absolute, because nipype runs each step in its own folder
         atlas_dir=args.atlas_dir.resolve() if args.atlas_dir else None,
     )
 
 
 def _write_manifest(config: LatsConfig) -> None:
-    """Write the full run config to ``lats_run.json``."""
     payload = {
         **dataclasses.asdict(config),
         "runtime": "reuse" if config.qa_labels else config.resolved_runtime(),
@@ -234,7 +219,7 @@ def _write_manifest(config: LatsConfig) -> None:
 
 
 def _print_recent_crashes(config: LatsConfig, limit: int = 3) -> None:
-    """Nipype writes one crash file per failed node; surface the newest."""
+    """Print the newest nipype crash files."""
     base = nipype_base_dir(config.output_prefix)
     crashes = sorted(base.glob("crash-*.txt"), key=lambda p: p.stat().st_mtime,
                      reverse=True)[:limit]
@@ -262,7 +247,7 @@ def main(argv: list[str] | None = None) -> int:
         print("error: at least one input image is required", file=sys.stderr)
         return 2
     if args.refix and (args.qa_labels or not args.autofix):
-        print("error: --refix runs the automatic fixes itself; it cannot take --qa-labels or --no-autofix", file=sys.stderr)
+        print("error: --refix cannot be used with --qa-labels or --no-autofix", file=sys.stderr)
         return 2
 
     config = _config_from_args(args)
@@ -287,33 +272,32 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return 1
         if legacy and not config.qa_labels and any((out / n).exists() for n in ("pre_qa", "qa_applied.json")):
-            print(f"error: {out} has been through QA (pre_qa/ or qa_applied.json); write a full run to a new -o",
+            print(f"error: {out} has been through QA (pre_qa/ or qa_applied.json). Use a new -o for a full run",
                   file=sys.stderr)
             return 1
         if legacy and not args.overwrite and (out / "qc" / "flags.json").is_file():
-            print(f"error: {out} already holds a finished LATS run for other images; pass --overwrite to delete its "
-                  "outputs and run again, or use a new -o", file=sys.stderr)
+            print(f"error: {out} already holds a finished LATS run for other images. Use a new -o, or --overwrite to "
+                  "delete the old outputs", file=sys.stderr)
             return 1
     if not (args.check_deps or config.qa_labels) and (qa_applied_path(out).exists() or pre_qa_dir(out).exists()):
-        print(f"error: {out} has been through QA (details/qa_applied.json or details/pre_qa/); "
-              "write a full run to a new -o", file=sys.stderr)
+        print(f"error: {out} has been through QA (details/qa_applied.json or details/pre_qa/). "
+              "Use a new -o for a full run", file=sys.stderr)
         return 1
     if not (args.check_deps or config.qa_labels or args.overwrite) and flags_path(out).is_file():
-        print(f"error: {out} already holds a finished LATS run; pass --overwrite to delete its "
-              "outputs and run again, or use a new -o", file=sys.stderr)
+        print(f"error: {out} already holds a finished LATS run. Use a new -o, or --overwrite to "
+              "delete the old outputs", file=sys.stderr)
         return 1
 
     problems = check_dependencies(config)
     if problems:
-        print("error: unmet dependencies:", file=sys.stderr)
+        print("error: missing dependencies:", file=sys.stderr)
         for p in problems:
             print(f"  - {p}", file=sys.stderr)
         return 1
     if args.check_deps:
-        print("All dependencies satisfied.")
+        print("No missing dependencies.")
         return 0
 
-    # Input sanity checks; hard failures raise CheckError.
     from .utils.checks import CheckError, preflight
     try:
         warnings = preflight([tp.image for tp in config.timepoints])
@@ -347,7 +331,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.overwrite or legacy:
         from .arrange import clear
         if legacy and not args.overwrite:
-            print(f"note: deleting the unfinished run from an older LATS in {out} and starting again", file=sys.stderr)
+            print(f"note: deleting the unfinished run from an older LATS in {out}, then starting again", file=sys.stderr)
         if out.is_dir():
             clear(out)
         old = [out / n for n in OLD_LAYOUT] + [out.parent / f"{out.name}_nipype"] if legacy else []
@@ -369,7 +353,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         wf.run(plugin=config.plugin, plugin_args=plugin_args)
-    except Exception as exc:  # nipype re-raises node failures here
+    except Exception as exc:
         LOG.error("workflow failed: %s", exc)
         _print_recent_crashes(config)
         return 1
@@ -390,7 +374,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         arrange(out, zip_work=not config.keep_tmp)
     except (OSError, ValueError, RuntimeError) as exc:
-        print(f"error: the run finished, but arranging its files failed: {exc}", file=sys.stderr)
+        print(f"error: the run finished, but its files could not be arranged: {exc}", file=sys.stderr)
         return 1
 
     prefix = names(out)[2]

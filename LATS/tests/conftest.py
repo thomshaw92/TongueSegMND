@@ -8,7 +8,7 @@ import pytest
 
 @pytest.fixture
 def ants(monkeypatch):
-    """Skip without ANTs on PATH; fail instead when LATS_REQUIRE_ANTS=1. Seeds ANTs as the CLI does."""
+    """Skip without ANTs. With LATS_REQUIRE_ANTS=1, fail instead."""
     tools = ("antsApplyTransforms", "antsRegistrationSyN.sh", "CreateJacobianDeterminantImage")
     missing = [t for t in tools if shutil.which(t) is None]
     if missing:

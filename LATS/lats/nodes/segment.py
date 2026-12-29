@@ -1,4 +1,4 @@
-"""Run the tongue segmenter in prep-crop and segment-cropped modes."""
+"""Run the tongue segmenter: crop each session, then segment the cropped template."""
 from __future__ import annotations
 
 import os
@@ -14,7 +14,7 @@ from ..utils.paths import intermediate_dir, sst_dir, sst_segmenter_dir
 
 def _segmenter_cmd(runtime, container, pipeline, assets, container_args,
                    input_path, out_dir, pipeline_args):
-    """Build the argv for one segmenter invocation. Pure string assembly."""
+    """Command line of the segmenter."""
     from pathlib import Path as _P
 
     inp = _P(input_path).resolve()
@@ -53,13 +53,11 @@ def _run(cmd, runtime, label):
     return proc
 
 
-# prep-crop: register each session to the template and crop
-
 def _prep_crop_one(
     image, timepoint_idx, runtime, container, pipeline, modality, assets,
     container_args, threads, output_dir, iso_mm,
 ) -> tuple[str, str, str]:
-    """Register+crop one session. Returns (cropped, affine_mat, crop_json)."""
+    """Return (cropped image, affine, crop json)."""
     import json
     import shutil
     from pathlib import Path as _P
@@ -84,15 +82,14 @@ def _prep_crop_one(
         if not f.is_file():
             produced = sorted(p.name for p in od.rglob("*"))
             raise RuntimeError(f"prep-crop produced no {what} ({f.name}) for "
-                               f"tp{timepoint_idx:02d}; found: {produced}")
+                               f"tp{timepoint_idx:02d}, found: {produced}")
 
-    # Guard: stop on a collapsed registration affine.
     det = check_registration_affine(str(affine), f"tp{timepoint_idx:02d} native->template")
 
     load_checked(cropped)
     box = json.loads(crop_json.read_text())
 
-    # World affine from the template's, never the crop's own; crop box order is [z,x,y].
+    # affine from the segmenter's template, crop box in the order z, x, y
     import nibabel as nib
     import numpy as np
     warped = od / "reg_Warped.nii.gz"
@@ -101,9 +98,8 @@ def _prep_crop_one(
     tmpl_affine = np.array(nib.load(str(warped)).affine, dtype=float)
     spacing = nib.affines.voxel_sizes(tmpl_affine)
     if iso_mm and iso_mm > 0 and not np.allclose(spacing, iso_mm, atol=1e-3):
-        raise ValueError(f"--isotropic-mm {iso_mm:g} differs from the segmenter template's spacing "
-                         f"{np.round(spacing, 4).tolist()} mm, and the segmenter puts its prediction back on the "
-                         "template grid; use the template spacing, or 0 to keep it")
+        raise ValueError(f"--isotropic-mm {iso_mm:g} differs from the voxel size of the segmenter's template, "
+                         f"{np.round(spacing, 4).tolist()} mm. Use the same size, or 0")
     cimg = nib.load(str(cropped))
     start = np.array([box["z_min"], box["x_min"], box["y_min"], 1.0])
     new_aff = np.array(cimg.affine, dtype=float)
@@ -120,7 +116,6 @@ def _prep_crop_one(
 
 
 def build_prep_crop(config: LatsConfig) -> pe.MapNode:
-    """MapNode over sessions. Caller wires ``image`` (preprocessed)."""
     runtime = config.resolved_runtime()
     node = pe.MapNode(
         Function(
@@ -146,13 +141,11 @@ def build_prep_crop(config: LatsConfig) -> pe.MapNode:
     return node
 
 
-# segment-cropped: predict on the already-cropped SST
-
 def _segment_cropped(
     template, runtime, container, pipeline, modality, assets, container_args,
     postproc, threads, segmenter_dir, sst_out_dir, save_probs=False,
 ) -> tuple[str, str, str]:
-    """Segment the cropped SST. Returns (sst_segmentation, segmenter_dir, sst_probs)."""
+    """Return (labels, segmenter folder, probabilities)."""
     from pathlib import Path as _P
 
     import nibabel as nib
@@ -164,7 +157,6 @@ def _segment_cropped(
     out_dir = _P(segmenter_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # --no-qc: LATS makes its own QC.
     args = ["--modality", modality, "--threads", str(threads),
             "--input-space", "cropped", "--no-qc"]
     if save_probs:
@@ -175,12 +167,12 @@ def _segment_cropped(
                          template, out_dir, args)
     _run(cmd, runtime, "segment-cropped SST")
 
-    # Cropped mode writes seg_template.nii.gz; resample it onto the SST's crop grid.
+    # back to the grid of the cropped template
     seg_template = out_dir / "seg_template.nii.gz"
     if not seg_template.is_file():
         produced = sorted(p.name for p in out_dir.glob("*"))
         raise RuntimeError("segment-cropped produced no seg_template.nii.gz in "
-                           f"{out_dir}; found: {produced}")
+                           f"{out_dir}, found: {produced}")
 
     sd = _P(sst_out_dir)
     sd.mkdir(parents=True, exist_ok=True)
@@ -189,7 +181,6 @@ def _segment_cropped(
           "-r", str(template), "-o", str(dest), "-n", "GenericLabel"],
          runtime, "resample SST seg onto crop grid")
 
-    # Checks on the SST segmentation before everything downstream depends on it.
     seg_img = nib.load(str(dest))
     data = np.asarray(seg_img.get_fdata())
     check_labels(data, "SST segmentation")
@@ -200,7 +191,7 @@ def _segment_cropped(
     if warns:
         (sd / "sst_seg_warnings.txt").write_text("\n".join(warns) + "\n")
 
-    # 4D softmax: Linear (never GenericLabel), -e 3 resamples all channels together.
+    # probabilities: linear, all channels at once (-e 3)
     probs_out = ""
     seg_probs = out_dir / "seg_template_probs.nii.gz"
     if save_probs:
@@ -215,7 +206,6 @@ def _segment_cropped(
 
 
 def build_segment(config: LatsConfig) -> pe.Node:
-    """Return the SST segmentation node. Caller wires ``template`` (cropped)."""
     runtime = config.resolved_runtime()
     node = pe.Node(
         Function(

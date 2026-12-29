@@ -10,7 +10,7 @@ The labels are 1 vertical, 2 superior longitudinal, 3 inferior longitudinal and 
 pip install -e .
 ```
 
-You also need [ANTs](https://github.com/ANTsX/ANTs) on your `PATH` and the tongue segmenter, a neural network that runs as a Docker or Apptainer container or from its `run_tongue_pipeline.py` script. `docker/Dockerfile.lats` builds one container with everything in it.
+You also need [ANTs](https://github.com/ANTsX/ANTs) on your `PATH` and the tongue segmenter, a neural network that runs as a Docker or Apptainer container or from its `run_tongue_pipeline.py` script. `docker/Dockerfile.lats` builds one container with LATS, ANTs and the segmenter.
 
 ## Run
 

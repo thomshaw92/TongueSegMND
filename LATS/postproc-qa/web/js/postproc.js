@@ -1,11 +1,11 @@
-// What the QA app measures and draws. The fixes themselves are LATS's (lats/nodes/autofix.py).
-// Volumes are flat typed arrays in C order: idx = (x*ny + y)*nz + z.
-// Labels: 0 bg, 1 vertical, 2 superior-long, 3 inferior-long, 4 genioglossus.
+// QA measures and outlines. The label fixes are in lats/nodes/autofix.py.
+// Volumes: flat arrays in C order, index (x*ny + y)*nz + z.
+// Labels: 0 background, 1 vertical, 2 superior longitudinal, 3 inferior longitudinal, 4 genioglossus.
 
 const SUPLONG = 2, INFLONG = 3, GENIO = 4;
 const CORE = [1, 3, 4];
 
-// The connected pieces of a mask, as voxel lists, in the order their first voxels come.
+// Connected pieces of a mask, as lists of voxels.
 function components(mask, dims) {
   const [nx, ny, nz] = dims, sx = ny * nz, sy = nz, N = mask.length;
   const seen = new Uint8Array(N), q = new Int32Array(N), comps = [];
@@ -71,7 +71,7 @@ export function tissueBand(image, labels, k = 1.5) {
   return [med - k * mad, med + k * mad];
 }
 
-export function inv4(A) {   // inverse of an affine (last row 0 0 0 1), as its top three rows
+export function inv4(A) {   // top three rows of the inverse affine
   const [[a, b, d, tx], [e, f, g, ty], [h, i, k, tz]] = A, det = a * (f * k - g * i) - b * (e * k - g * h) + d * (e * i - f * h);
   const R = [[f * k - g * i, d * i - b * k, b * g - d * f], [g * h - e * k, a * k - d * h, d * e - a * g],
     [e * i - f * h, b * h - a * i, a * f - b * e]].map(r => r.map(v => v / det));
@@ -195,7 +195,7 @@ export function shapeChecks(labels, dims, affine, plane = null) {
   }
   const { point: p, normal: m } = plane;
   let left = 0, right = 0, gg = 0, ng = 0;
-  const rows = Array.from({ length: ny }, () => [0, 0, 0, 0]);   // per coronal slice: summed height and voxels, left then right
+  const rows = Array.from({ length: ny }, () => [0, 0, 0, 0]);   // per coronal slice: height sum and voxel count, left then right
   forEachVoxel(labels, dims, v => v === INFLONG || v === GENIO, (i, j, k, v) => {
     const w = world(affine, i, j, k), d = (w[0] - p[0]) * m[0] + (w[1] - p[1]) * m[1] + (w[2] - p[2]) * m[2];
     if (v === INFLONG) { const s = d > 0 ? 2 : 0; rows[j][s] += w[2]; rows[j][s + 1]++; if (d > 0) right++; else left++; } else { gg += d; ng++; }
@@ -209,15 +209,14 @@ export function shapeChecks(labels, dims, affine, plane = null) {
 export const SHAPE_FLAGS = { capPct: (v) => v < 90, ilRatio: (v) => v < 0.5, ilHeightMm: (v) => Math.abs(v) > 5,
   ggOffsetMm: (v) => v !== null && Math.abs(v) > 3 };
 
-// The tongue and the pieces of inferior longitudinal, largest first, seen from the side (front on the right), the front and
-// above (front at the top), as SVG paths in voxels; labels in RAS order. scale: mm per voxel; box: the tongue's; at: a
-// piece's middle.
+// SVG outlines of the tongue and the pieces of inferior longitudinal (largest first), from the side, the front and above.
+// Labels in RAS order. scale: mm per voxel. box: extent of the tongue. at: centre of a piece.
 export function outlines(labels, dims, zooms) {
   const [, ny, nz] = dims, tongue = [];
   labels.forEach((v, i) => { if (v > 0) tongue.push(i); });
   const parts = components(Uint8Array.from(labels, v => (v === INFLONG ? 1 : 0)), dims).sort((a, b) => b.length - a.length);
   return [['side', 1, 2], ['front', 0, 2], ['above', 0, 1]].map(([view, h, v]) => {
-    // The view's cells: column, and row from the top.
+    // voxels as [column, row from the top]
     const flat = (list) => [...new Set(Array.from(list, i => {
       const c = [Math.floor(i / (ny * nz)), Math.floor(i / nz) % ny, i % nz];
       return c[h] * dims[v] + dims[v] - 1 - c[v];
@@ -235,7 +234,7 @@ export function outlines(labels, dims, zooms) {
   });
 }
 
-// Processing assumes RAS voxel order; rasOrder finds the voxel axis nearest each world axis, toRas copies.
+// Voxel axes and flips for RAS order, used by toRas.
 export function rasOrder(dims, zooms, affine) {
   const near = [0, 1, 2].map(a => { const c = [0, 1, 2].map(w => Math.abs(affine[w][a])); return c.indexOf(Math.max(...c)); });
   if (new Set(near).size !== 3) throw new Error('voxel axes are too oblique to tell up from left-right');

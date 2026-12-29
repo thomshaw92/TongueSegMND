@@ -1,4 +1,4 @@
-"""Tongue-QC: static rating app for tongue-segmentation pipeline outputs."""
+"""App to rate tongue segmentations."""
 
 from __future__ import annotations
 

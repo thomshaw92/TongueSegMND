@@ -1,11 +1,10 @@
-"""Check ANTs, the segmenter runtime, input images and atlas assets."""
+"""Check that ANTs, the segmenter, the images and the atlases are there."""
 from __future__ import annotations
 
 import shutil
 import subprocess
 from pathlib import Path
 
-# ANTs tools LATS invokes.
 ANTS_PROGRAMS = (
     "antsApplyTransforms",
     "CreateJacobianDeterminantImage",
@@ -20,7 +19,7 @@ ANTS_SCRIPTS = (
 
 
 def check_dependencies(config) -> list[str]:
-    """Return a list of human-readable problems. Empty list = all good."""
+    """List of problems, empty if all is fine."""
     problems: list[str] = []
 
     for prog in (*ANTS_PROGRAMS, *ANTS_SCRIPTS):
@@ -56,7 +55,7 @@ def check_dependencies(config) -> list[str]:
             except FileNotFoundError:
                 problems.append("docker not found on PATH")
 
-    # No session-count check: `lats --check-deps` runs with no images.
+    # --check-deps runs without images
     for tp in config.timepoints:
         if not Path(tp.image).is_file():
             problems.append(f"input image not found: {tp.image}")

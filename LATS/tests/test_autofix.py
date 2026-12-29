@@ -415,7 +415,7 @@ def test_each_muscle_ends_in_one_piece():
 
 
 def dark_front(lab, img, value):
-    """img with the front of the tongue (y 14 to 19 of tongue()) set to value."""
+    """The front of the tongue (y 14 to 19) set to value."""
     out = img.copy()
     out[(lab > 0) & (np.indices(lab.shape)[1] >= 14)] = value
     return out

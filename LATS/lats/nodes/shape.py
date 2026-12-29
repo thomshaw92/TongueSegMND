@@ -1,4 +1,4 @@
-"""Per-timepoint shape descriptors."""
+"""Shape of the tongue and its muscles per session."""
 from __future__ import annotations
 
 from nipype.interfaces.utility import Function
@@ -7,11 +7,11 @@ from nipype.pipeline import engine as pe
 from ..config import LatsConfig
 from ..utils.paths import shape_dir, stats_dir
 
-# Fixed sampling resolution of the normalised profiles/grids.
+# grid sizes of the profiles and height maps
 N_PROFILE = 50
 N_GRID_LR = 24
 N_GRID_AP = 32
-SL_LABEL = 2          # superior longitudinal
+SL_LABEL = 2  # superior longitudinal
 
 
 def _shape_for_timepoint(
@@ -25,7 +25,7 @@ def _shape_for_timepoint(
     sl_label: int,
     output_dir: str,
 ) -> tuple[str, str]:
-    """Return (descriptors_tsv, arrays_npz)."""
+    """Return (descriptors tsv, arrays npz)."""
     from pathlib import Path as _P
 
     import nibabel as nib
@@ -70,20 +70,19 @@ def _shape_for_timepoint(
             except ValueError:
                 pass
 
-    # (R, A, S) after canonicalisation.
+    # R, A, S
     LR, AP, SI = 0, 1, 2
 
     def _dorsum(mask):
-        """Mid-sagittal superior profile of ``mask``: (metrics, profile)."""
+        """Mid-sagittal profile of the top of a mask, as (metrics, profile)."""
         nan = ({"dorsum_length_mm": np.nan, "dorsum_mean_curvature_1pmm": np.nan,
                 "dorsum_max_curvature_1pmm": np.nan, "dorsum_scalloping_mm": np.nan},
                np.full(n_profile, np.nan))
         if mask.sum() < 50:
             return nan
-        # Central sagittal slab about the structure's own LR centroid.
         lr_profile = mask.sum(axis=(AP, SI))
         cx = int(round(float((lr_profile * np.arange(mask.shape[LR])).sum() / lr_profile.sum())))
-        half = max(1, int(round(4.0 / max(zooms[LR], 1e-6))))   # +/- 4 mm
+        half = max(1, int(round(4.0 / max(zooms[LR], 1e-6))))  # +/- 4 mm
         slab = mask[max(0, cx - half): cx + half + 1]
         if not slab.any():
             return nan
@@ -106,7 +105,7 @@ def _shape_for_timepoint(
             "dorsum_length_mm": length,
             "dorsum_mean_curvature_1pmm": mean_k,
             "dorsum_max_curvature_1pmm": max_k,
-            # Scalloping: RMS of the profile after removing the gross arch.
+            # roughness: RMS after removing the arch
             "dorsum_scalloping_mm": polynomial_residual_rms(s_mm, z_mm, degree=4),
         }
         return metrics, resample_profile(s_mm, z_mm, n=n_profile)
@@ -122,7 +121,7 @@ def _shape_for_timepoint(
         grid = resample_grid(heights, n_grid_lr, n_grid_ap)
         if not np.isfinite(grid).any():
             return nan
-        # Physical spacing of the *normalised* grid, for rugosity.
+        # spacing of the resampled grid (mm)
         finite = np.isfinite(heights)
         lr_extent = float(finite.any(axis=1).sum() * zooms[LR])
         ap_extent = float(finite.any(axis=0).sum() * zooms[AP])
@@ -165,7 +164,6 @@ def _shape_for_timepoint(
                     row[key] = float(
                         (idx[:, ax].max() - idx[:, ax].min() + 1) * zooms[ax]
                     )
-            # Dorsum and SL surface only for the structures they describe.
             if label_id == 0:
                 dm, prof = _dorsum(mask)
                 row.update(dm)
@@ -197,7 +195,7 @@ def _shape_for_timepoint(
 
 
 def _aggregate_shape(shape_files: list, output_dir: str) -> tuple[str, str]:
-    """Merge per-timepoint TSVs into shape.csv and asymmetry.csv."""
+    """Merge the session tables into shape.csv and asymmetry.csv."""
     import csv
     from pathlib import Path as _P
 
@@ -225,8 +223,7 @@ def _aggregate_shape(shape_files: list, output_dir: str) -> tuple[str, str]:
         w.writeheader()
         w.writerows(all_rows)
 
-    # asymmetry.csv
-    # Asymmetry index: (L - R) / ((L + R) / 2), unscaled.
+    # (L - R) / mean of L and R
     by = {}
     for r in all_rows:
         by[(r["timepoint"], r["side"], r["label_id"])] = r
@@ -268,7 +265,7 @@ def _aggregate_shape(shape_files: list, output_dir: str) -> tuple[str, str]:
 
 
 def _sst_meshes(sst_labels: str, labels_file: str, output_dir: str) -> list:
-    """Per-label STL of the SST, the subject's average shape."""
+    """STL file of each label of the template."""
     from pathlib import Path as _P
 
     import nibabel as nib
@@ -305,7 +302,6 @@ def _sst_meshes(sst_labels: str, labels_file: str, output_dir: str) -> list:
 
 
 def build_shape(config: LatsConfig) -> pe.MapNode:
-    """MapNode over timepoints. Caller wires the warped and lateral labels."""
     node = pe.MapNode(
         Function(
             input_names=[

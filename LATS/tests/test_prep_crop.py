@@ -1,4 +1,3 @@
-"""prep_crop's world affine and spacing check with the segmenter replaced by a stand-in; the tongue-in-scan flag."""
 from __future__ import annotations
 
 import json
@@ -24,7 +23,7 @@ def _template_affine():
 
 
 def _fake_segmenter(monkeypatch, crop_has_origin):
-    """--prep-only on an oblique template with one marked voxel; crop box starts at z 3, x 5, y 7."""
+    """--prep-only on an oblique template with one marked voxel. The crop box starts at z 3, x 5, y 7."""
     tmpl = _template_affine()
     warped = np.zeros((30, 32, 34), np.float32)
     warped[10, 12, 14] = 1.0
@@ -65,7 +64,8 @@ def _mat(path, linear, shift):
 
 
 def test_tongue_outside_the_scan_is_flagged(tmp_path):
-    """Tongue at SST z 0 to 9 mm; SST to crop is 1.2x, template to native +4 mm in z, so native z = 1.2 z + 4."""
+    """The tongue is at z 0 to 9 mm in the template. Template to crop is 1.2x and to native +4 mm in z, so native z
+    = 1.2 z + 4."""
     lab = np.zeros((4, 4, 10), np.int16)
     lab[1:3, 1:3, :] = 1
     det = tmp_path / "details"

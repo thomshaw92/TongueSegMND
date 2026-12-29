@@ -1,4 +1,4 @@
-"""Discovery of tongue-seg output directories."""
+"""Find the output folders of the tongue segmentation pipeline."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
-# pipeline file names
 
 SEG_NATIVE = "seg_native.nii.gz"
 SEG_TEMPLATE = "seg_template.nii.gz"
@@ -20,7 +19,7 @@ METRICS_CSV = "tongue_metrics.csv"
 POSTPROCESS_JSON = "postprocess.json"
 PIPELINE_QC = "qc.png"
 
-#: NIfTIs the pipeline writes (lower case); the one remaining ``.nii.gz`` is the source image.
+# files written by the pipeline. The other .nii.gz is the source image
 NON_SOURCE_NII: frozenset[str] = frozenset(
     {
         "seg_native.nii.gz",
@@ -33,18 +32,18 @@ NON_SOURCE_NII: frozenset[str] = frozenset(
 
 _SPACES = ("auto", "native", "template")
 
-# Rule 1: an explicit session token, e.g. ``sub-004_ses-02`` or ``ABC_ses3``.
+# session in the name: sub-004_ses-02, ABC_ses3
 _SES_RE = re.compile(r"(?P<sub>.+?)_ses-?(?P<n>\d+)", re.IGNORECASE)
 _SES_LABEL_RE = re.compile(r"(?P<sub>.+?)_ses-(?P<lab>[0-9A-Za-z]+)", re.IGNORECASE)
-# Rule 2: a bare one- or two-digit suffix, e.g. ``ABC123_2``; ``ABC_123`` is not split.
+# one or two digits at the end: ABC123_2, but not ABC_123
 _NUM_SUFFIX_RE = re.compile(r"(?P<sub>.+?)_(?P<n>\d{1,2})$")
-# A session-only directory name, prefixed with its parent's to make a unique scan_id.
+# folder named after the session only, gets the name of its parent too
 _BARE_SES_DIR_RE = re.compile(r"(?:ses[-_]?[0-9A-Za-z]+|\d{1,3})", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
 class Scan:
-    """One tongue-seg output directory and the files QC needs from it."""
+    """One output folder and its files."""
 
     scan_id: str
     path: Path
@@ -60,11 +59,8 @@ class Scan:
     space: str
 
 
-# id parsing
-
-
 def parse_ids(name: str) -> tuple[str, str]:
-    """Split a scan name into ``(sub, ses)``."""
+    """Return (sub, ses) from a scan name."""
     stem = name
     low = stem.lower()
     if low.endswith(".nii.gz"):
@@ -87,11 +83,8 @@ def parse_ids(name: str) -> tuple[str, str]:
     return stem, "ses-01"
 
 
-# directory walking
-
-
 def _listing(path: Path) -> tuple[set[str], list[str]] | None:
-    """One ``scandir`` pass: ``(file_names, sub_directory_names)``, or None if unreadable."""
+    """Return (files, folders), or None if the folder cannot be read."""
     files: set[str] = set()
     dirs: list[str] = []
     try:
@@ -113,7 +106,7 @@ def _listing(path: Path) -> tuple[set[str], list[str]] | None:
 
 
 def _find_source_image(files: Iterable[str]) -> tuple[str | None, str | None]:
-    """Pick the native source NIfTI. Returns ``(name, error_reason)``."""
+    """Return (name, error)."""
     candidates = sorted(
         n for n in files if n.lower().endswith(".nii.gz") and n.lower() not in NON_SOURCE_NII
     )
@@ -125,10 +118,10 @@ def _find_source_image(files: Iterable[str]) -> tuple[str | None, str | None]:
 
 
 def _scan_id_for(deriv: Path, path: Path) -> str:
-    """Directory name, prefixed with the parent for bare-session dir names."""
+    """Folder name, with the parent's name in front for a session folder."""
     try:
         parts = path.relative_to(deriv).parts
-    except ValueError:  # pragma: no cover - path is always under deriv
+    except ValueError:  # pragma: no cover
         parts = (path.name,)
     if not parts:
         return path.name
@@ -138,7 +131,6 @@ def _scan_id_for(deriv: Path, path: Path) -> str:
 
 
 def _make_scan(scan_id: str, path: Path, files: set[str], space: str) -> tuple[Scan | None, str | None]:
-    """Build a :class:`Scan` from an already-listed scan dir."""
     image_name, err = _find_source_image(files)
     if image_name is None:
         return None, err
@@ -179,7 +171,7 @@ def find_scans(
     deriv_name: str = "tongue-seg",
     space: str = "auto",
 ) -> tuple[list[Scan], list[tuple[str, str]]]:
-    """Discover scan dirs under *root*; return ``(scans, skipped)``."""
+    """Return (scans, skipped)."""
     if space not in _SPACES:
         raise ValueError(f"space must be one of {_SPACES}, got {space!r}")
 
@@ -196,7 +188,7 @@ def find_scans(
         return [], [(deriv.name, f"cannot read directory: {deriv}")]
     files, subdirs = listed
 
-    # The derivatives dir is itself a single scan dir.
+    # root is a single scan
     if SEG_TEMPLATE in files or SEG_NATIVE in files:
         scan, err = _make_scan(deriv.name, deriv, files, space)
         if scan is None:
@@ -244,9 +236,6 @@ def find_scans(
     return scans, skipped
 
 
-# selection
-
-
 def select(
     scans: Sequence[Scan],
     sample: int | None = None,
@@ -254,13 +243,13 @@ def select(
     shuffle_seed: int | None = None,
     subjects: Iterable[str] | None = None,
 ) -> list[Scan]:
-    """Filter, sample and order scans deterministically."""
+    """Choose and order the scans. The same seed gives the same result."""
     pool = list(scans)
     if subjects is not None:
         wanted = set(subjects)
         pool = [s for s in pool if s.scan_id in wanted]
 
-    # Sample from a canonical order so the draw does not depend on input order.
+    # the input order must not matter
     pool.sort(key=lambda s: s.scan_id)
     if sample is not None and 0 <= sample < len(pool):
         pool = random.Random(seed).sample(pool, sample)
@@ -272,11 +261,8 @@ def select(
     return pool
 
 
-# side-car readers (never raise)
-
-
 def read_metrics(scan: Scan) -> dict[str, str]:
-    """First data row of ``tongue_metrics.csv`` as ``{column: value}``; ``{}`` on failure."""
+    """First row of tongue_metrics.csv, or {}."""
     path = scan.metrics_csv
     if path is None:
         return {}
@@ -294,7 +280,7 @@ def read_metrics(scan: Scan) -> dict[str, str]:
 
 
 def read_postprocess(scan: Scan) -> dict:
-    """Parsed ``postprocess.json``; ``{}`` on failure or if it is not an object."""
+    """Content of postprocess.json, or {}."""
     path = scan.postprocess_json
     if path is None:
         return {}

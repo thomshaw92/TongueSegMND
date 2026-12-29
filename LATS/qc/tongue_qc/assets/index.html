@@ -19,11 +19,11 @@
       <span class="fb-sub" id="fb-sub"></span>
       <span id="fbtools">
         <button type="button" id="vchip" title="viewer density (v)">view: both</button>
-        <button type="button" id="ckchip" class="idle" title="checkpoint status: click for the full panel"><span id="ckchiptext">starting</span></button>
+        <button type="button" id="ckchip" class="idle" title="save status: click for details"><span id="ckchiptext">starting</span></button>
       </span>
     </div>
-    <!-- Tooth-artefact follow-ups; fixed-position, outside fitViewer()'s layout. -->
-    <div id="toothask" hidden role="dialog" aria-live="assertive" aria-label="tooth artefact follow-up">
+    <!-- tooth artefact questions -->
+    <div id="toothask" hidden role="dialog" aria-live="assertive" aria-label="tooth artefact questions">
       <span class="ta-step" id="ta-step">1 / 2</span>
       <div class="ta-main">
         <div class="ta-lead">tooth artefact: answer to continue</div>
@@ -128,9 +128,9 @@
         <b>4</b><span>good: pass</span>
         <b>5</b><span>excellent: pass</span>
       </div>
-      <button class="btn wide" id="scaleopen" style="margin-top:8px">Open the full anchors <kbd>s</kbd></button>
+      <button class="btn wide" id="scaleopen" style="margin-top:8px">Open the full scale <kbd>s</kbd></button>
       <details id="scaledetails" style="margin-top:8px">
-        <summary>anchors (inline)</summary>
+        <summary>full scale</summary>
         <div id="scalebody">{{SCALE}}</div>
       </details>
     </div>
@@ -152,13 +152,13 @@
         <span><kbd>&rarr;</kbd><kbd>&larr;</kbd></span><span>next / previous scan</span>
         <span><kbd>&#9003;</kbd></span><span>undo: tooth &rarr; seg &rarr; mri &rarr; back</span>
         <span><kbd>t</kbd></span><span>tooth artefact on/off (any time)</span>
-        <span><kbd>y</kbd><kbd>n</kbd></span><span>answer the tooth follow-up</span>
+        <span><kbd>y</kbd><kbd>n</kbd></span><span>answer a tooth question</span>
         <span><kbd>a</kbd></span><span>auto-advance on/off</span>
         <span><kbd>o</kbd></span><span>fill &harr; contour</span>
         <span><kbd>[</kbd><kbd>]</kbd></span><span>overlay opacity</span>
         <span><kbd>h</kbd></span><span>hold to hide overlay</span>
         <span><kbd>v</kbd></span><span>density: both / overlay / focus</span>
-        <span><kbd>s</kbd></span><span>rating anchors</span>
+        <span><kbd>s</kbd></span><span>full rating scale</span>
         <span><kbd>q</kbd></span><span>pipeline qc.png</span>
         <span><kbd>m</kbd></span><span>metrics panel</span>
         <span><kbd>n</kbd></span><span>notes (Esc leaves), unless a tooth question is open</span>
@@ -173,7 +173,7 @@
     </div>
 
     <div class="card">
-      <h2>checkpointing</h2>
+      <h2>saving</h2>
       <div id="ckstatus" class="idle"><span id="cktier">starting</span><br><span id="ckmsg">&hellip;</span></div>
       <div class="btnrow" style="margin-top:8px">
         <button class="btn" id="connectcsv">Connect CSV&hellip;</button>
@@ -186,7 +186,7 @@
       <input type="file" id="loadfile" accept=".csv,text/csv" class="hidden">
       <div class="ctl" style="grid-template-columns:1fr 62px;margin-top:8px">
         <label for="ckevery">auto-download every N ratings</label>
-        <!-- keep value equal to the checkpointEvery default in app.js -->
+        <!-- same as checkpointEvery in app.js -->
         <input type="number" id="ckevery" min="1" max="500" step="1" value="100">
       </div>
       <details style="margin-top:6px">
@@ -205,9 +205,9 @@
 <div id="lightbox" hidden><img id="lbimg" alt=""></div>
 
 <div id="scaleover" hidden>
-  <div class="so-panel" role="dialog" aria-label="rating anchors">
+  <div class="so-panel" role="dialog" aria-label="rating scale">
     <div class="so-hd">
-      <span>rating anchors</span>
+      <span>rating scale</span>
       <button class="btn" id="scaleclose">close <kbd>Esc</kbd></button>
     </div>
     <div id="scaleoverbody"></div>
@@ -224,9 +224,7 @@ const SEED_RATINGS = {{SEED_RATINGS}};
 </script>
 
 <script>
-/* Tongue-QC viewer bootstrap: strip sizing, density (`v`), rating anchors (`s`),
-   per-mode overlay opacity and the focus-bar checkpoint chip. Talks to app.js
-   only through the DOM. */
+/* Viewer layout: strip sizes, density (`v`), rating scale (`s`), overlay opacity and save status. */
 (function () {
   'use strict';
 
@@ -234,7 +232,7 @@ const SEED_RATINGS = {{SEED_RATINGS}};
   var PLANES = ['sagittal', 'coronal', 'axial'];
   var DENSITIES = ['both', 'overlay', 'focus'];
   var DENSITY_LABEL = { both: 'both', overlay: 'overlay only', focus: 'focus' };
-  var VIEWER_PAD_BOTTOM = 6;      /* keep in step with #viewer padding in app.css */
+  var VIEWER_PAD_BOTTOM = 6;      /* same as the #viewer padding in app.css */
   var FOCUSBAR_GAP = 10;          /* #focusbar margin-bottom */
   var PLANE_GAP = 6;              /* .plane margin-bottom */
   var ROW_GAP = 3;                /* .rows gap */
@@ -253,7 +251,7 @@ const SEED_RATINGS = {{SEED_RATINGS}};
       if (v && PLANES.indexOf(v.plane) >= 0) state.plane = v.plane;
       if (v && isFinite(v.opFill)) state.opFill = Math.max(0, Math.min(100, v.opFill | 0));
       if (v && isFinite(v.opContour)) state.opContour = Math.max(0, Math.min(100, v.opContour | 0));
-    } catch (e) { /* private mode / quota: defaults are fine */ }
+    } catch (e) { /* use the defaults */ }
   }
 
   function saveState() {
@@ -283,7 +281,7 @@ const SEED_RATINGS = {{SEED_RATINGS}};
     var all = [].slice.call(host.querySelectorAll('.plane'));
     if (!all.length) return;
 
-    /* focus mode shows exactly one plane; the class drives the CSS */
+    /* focus mode shows one plane */
     var wantFocus = (state.density === 'focus');
     var focusIdx = Math.max(0, PLANES.indexOf(state.plane));
     all.forEach(function (p, i) { p.classList.toggle('focused', wantFocus && i === focusIdx); });
@@ -301,7 +299,7 @@ const SEED_RATINGS = {{SEED_RATINGS}};
     var availH = Math.max(60, viewer.clientHeight - overhead);
     var nRows = planes.length * rowsPerPlane;
 
-    /* Per-plane ceiling: column width; outside focus mode, no upscaling. */
+    /* highest row per plane: column width, and no upscaling outside focus mode */
     var items = planes.map(function (p) {
       var row = p.querySelector('.row');
       var ar = row ? parseAR(row) : 0;
@@ -311,7 +309,7 @@ const SEED_RATINGS = {{SEED_RATINGS}};
       return { plane: p, cap: Math.max(24, cap) };
     });
 
-    /* Water-fill: tight planes take their ceiling, the rest share what is left. */
+    /* planes with a low limit take that height, the others share the rest */
     var order = items.slice().sort(function (a, b) { return a.cap - b.cap; });
     var remaining = availH, rowsLeft = nRows;
     order.forEach(function (it) {
@@ -327,12 +325,12 @@ const SEED_RATINGS = {{SEED_RATINGS}};
         it.plane.style.setProperty('--rowh', px);
       }
     });
-    /* hidden planes must not keep a stale --rowh from another density */
+    /* clear the row height of hidden planes */
     all.forEach(function (p) {
       if (planes.indexOf(p) < 0) p.style.removeProperty('--rowh');
     });
 
-    if (mo) mo.takeRecords();   /* discard our own writes: no observer feedback loop */
+    if (mo) mo.takeRecords();   /* ignore these changes in the observer */
   }
 
   /* Run on the next frame or after 32 ms, whichever comes first. */
@@ -374,7 +372,7 @@ const SEED_RATINGS = {{SEED_RATINGS}};
     document.body.setAttribute('data-density', state.density);
     var chip = $('vchip');
     if (chip) chip.textContent = 'view: ' + DENSITY_LABEL[state.density];
-    fitViewer();   /* synchronous: `v` must resize in the same frame it toggles */
+    fitViewer();   /* resize in the same frame */
     schedule();
   }
 
@@ -427,13 +425,13 @@ const SEED_RATINGS = {{SEED_RATINGS}};
     }
     var sl = $('opacity');
     if (sl) sl.addEventListener('input', rememberOpacity);
-    /* `[` / `]` move the slider from app.js without firing `input` */
+    /* app.js moves the slider on `[` and `]` without an input event */
     document.addEventListener('keyup', function (e) {
       if (e.code === 'BracketLeft' || e.code === 'BracketRight') rememberOpacity();
     });
   }
 
-  /* checkpoint chip in the focus bar */
+  /* save status in the focus bar */
 
   function mirrorStatus() {
     var box = $('ckstatus'), chip = $('ckchip'), txt = $('ckchiptext');
@@ -468,7 +466,7 @@ const SEED_RATINGS = {{SEED_RATINGS}};
     }
   }
 
-  /* the rating anchors panel */
+  /* rating scale panel */
 
   function scaleFilled() {
     var body = $('scalebody');
@@ -483,13 +481,10 @@ const SEED_RATINGS = {{SEED_RATINGS}};
     var body = $('scalebody'), det = $('scaledetails'), open = $('scaleopen');
     if (!body) return;
     if (!scaleFilled()) {
-      /* no anchors embedded: keep the card's short legend and point at the .md */
+      /* no scale in this build */
       while (body.firstChild) body.removeChild(body.firstChild);
       var p = document.createElement('p');
-      p.textContent = 'The full anchors were not embedded in this build; see ' +
-        'TONGUE_QC_SCALE.md next to this file. Score the WORST defect you can see, ' +
-        'not the average; if you cannot choose in three seconds take the lower score ' +
-        'and leave a note.';
+      p.textContent = 'The full scale is in TONGUE_QC_SCALE.md next to this file.';
       body.appendChild(p);
       if (det) det.hidden = true;
       if (open) open.hidden = true;
@@ -522,7 +517,7 @@ const SEED_RATINGS = {{SEED_RATINGS}};
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable === true;
   }
 
-  /* Capture phase: while the slide-over is open, keys must not reach app.js. */
+  /* keys do not reach app.js while the scale is open */
   function onKeyCapture(e) {
     if (isTyping(e) || e.ctrlKey || e.metaKey || e.altKey) return;
     if (scaleOpen()) {

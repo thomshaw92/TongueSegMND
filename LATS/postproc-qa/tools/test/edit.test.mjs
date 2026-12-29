@@ -23,7 +23,7 @@ test('brush: a disc in the displayed slice, for any voxel orientation', () => {
   const T = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 3, 0], [0, 0, 0, 1]];
   assert.strictEqual(brushVoxels(dims, T, [5, 5, 15], 1, 3).idx.length, 3);
   assert.strictEqual(brushVoxels(dims, I, [50, 5, 5], 2, 3).idx.length, 0, 'outside the volume');
-  // oblique (tilted 10 degrees about x, as LATS templates can be): an axial disc stays on one voxel slice, as NiiVue shows it
+  // tilted 10 degrees about x: an axial disc stays on one voxel slice
   const t = 10 * Math.PI / 180, O = [[1, 0, 0, 0], [0, Math.cos(t), -Math.sin(t), 0], [0, Math.sin(t), Math.cos(t), 0], [0, 0, 0, 1]];
   const ob = brushVoxels([12, 12, 12], O, world(O, [5, 5, 5]), 2, 11).idx;
   let disc = 0; for (let a = -5; a <= 5; a++) for (let b2 = -5; b2 <= 5; b2++) disc += Math.hypot(a, b2) <= 5.5 && a + 5 < 12 && b2 + 5 < 12;
@@ -61,7 +61,7 @@ test('tools: paint, erase, one-layer erode and dilate', () => {
   }
 });
 
-test('dilate with several muscles: contested background goes to the one with more voxels next to it', () => {
+test('dilate with several muscles: background between them goes to the muscle with more neighbours', () => {
   const dims = [3, 3, 3], at = (x, y, z) => (x * 3 + y) * 3 + z, c = at(1, 1, 1), L = new Int32Array(27);
   L[at(0, 1, 1)] = 1; L[at(2, 1, 1)] = 2; L[at(1, 0, 1)] = 2;
   applyTool(L, dims, [c], 'dilate', [1, 2]); assert.strictEqual(L[c], 2, 'two neighbours of 2 beat one of 1');
@@ -69,7 +69,7 @@ test('dilate with several muscles: contested background goes to the one with mor
   L[c] = 0; L[at(1, 0, 1)] = 0; applyTool(L, dims, [c], 'dilate', [1, 2]); assert.strictEqual(L[c], 1, 'tie: the first chosen');
 });
 
-test('artefact fill: a bite out of the tongue is filled back by shape within the radius, nothing else', () => {
+test('artefact fill: fills a bite out of the tongue within the radius, nothing else', () => {
   const dims = [60, 60, 60], A = [[0.5, 0, 0, 0], [0, 0.5, 0, 0], [0, 0, 0.5, 0], [0, 0, 0, 1]];   // 0.5 mm voxels
   const lab = new Int32Array(60 * 60 * 60), mmOf = (i) => world(A, ijk(i, dims)), d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
   for (let i = 0; i < lab.length; i++) { const p = mmOf(i); if (d(p, [15, 15, 15]) <= 12) lab[i] = p[2] > 15 ? 2 : 1; }

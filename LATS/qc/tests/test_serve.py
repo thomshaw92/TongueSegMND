@@ -1,5 +1,3 @@
-"""The rating server only answers its own page."""
-
 from __future__ import annotations
 
 import http.client

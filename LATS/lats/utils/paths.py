@@ -1,4 +1,4 @@
-"""Output-directory layout for a LATS run."""
+"""Where LATS puts its files."""
 from __future__ import annotations
 
 from pathlib import Path

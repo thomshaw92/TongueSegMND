@@ -1,4 +1,4 @@
-"""Top-level Nipype workflow."""
+"""The LATS workflow."""
 from __future__ import annotations
 
 from nipype.pipeline import engine as pe
@@ -37,18 +37,14 @@ def build_workflow(config: LatsConfig) -> pe.Workflow:
         inverse_warp, native_affine = (reuse, "inverse_warp"), (reuse, "native_affine")
         sst_labels_source = (reuse, "sst_labels")
     else:
-        # preprocess (N4 -> denoise)
         preprocess = build_preprocess(config)
 
-        # register each session to the template + crop
         prep_crop = build_prep_crop(config)
         wf.connect(preprocess, "preprocessed", prep_crop, "image")
 
-        # tongue-local N4 + denoise + isotropic on the crop
         enhance = build_enhance_crop(config)
         wf.connect(prep_crop, "cropped", enhance, "cropped")
 
-        # single-subject template from the enhanced crops
         if longitudinal:
             sst = build_sst(config)
             wf.connect(enhance, "enhanced", sst, "images")
@@ -59,7 +55,6 @@ def build_workflow(config: LatsConfig) -> pe.Workflow:
         wf.connect(sst, "template0", publish, "template")
         wf.connect(enhance, "enhanced", publish, "crop_reference")
 
-        # segment the cropped SST once
         segment = build_segment(config)
         wf.connect(publish, "template", segment, "template")
 
@@ -87,14 +82,12 @@ def build_workflow(config: LatsConfig) -> pe.Workflow:
                 wf.connect(*probs_source, autofix, "probs")
             sst_labels_source = (autofix, "fixed_seg")
 
-        # SST -> each cropped session
         register = build_register(config)
         wf.connect(publish, "template", register, "sst")
         wf.connect(enhance, "enhanced", register, "timepoint_image")
         template, affine, warp = (publish, "template"), (register, "affine"), (register, "warp")
         inverse_warp, native_affine = (register, "inverse_warp"), (prep_crop, "affine_mat")
 
-    # propagate SST labels to native
     mapped = (lambda name: str(intermediate_dir(config.output_prefix) / name)) if config.autofix else (lambda name: None)
     warp_labels = build_warp_labels(config, output_dir=mapped("labels_mapped"))
     wf.connect(sst_labels_source[0], sst_labels_source[1], warp_labels, "sst_labels")
@@ -126,7 +119,6 @@ def build_workflow(config: LatsConfig) -> pe.Workflow:
             lateral_src = (session_fix, "fixed_lateral")
         labels_src = (session_fix, "fixed_labels")
 
-    # log-Jacobian volumes (multi-session only)
     jacobian = None
     if config.jacobian and longitudinal:
         jacobian = build_jacobian(config)
@@ -137,7 +129,6 @@ def build_workflow(config: LatsConfig) -> pe.Workflow:
         wf.connect(sst_labels_source[0], sst_labels_source[1], jacobian, "sst_labels")
         wf.connect(*native_affine, jacobian, "native_affine")
 
-    # stats
     stats = build_stats(config)
     stats.inputs.labels_file = labels_file
     wf.connect(*labels_src, stats, "warped_labels")
@@ -163,11 +154,9 @@ def build_workflow(config: LatsConfig) -> pe.Workflow:
             meshes.inputs.labels_file = labels_file
             wf.connect(sst_labels_source[0], sst_labels_source[1], meshes, "sst_labels")
 
-    # QC
     if config.qc:
         qc = build_qc(config)
         if config.qc_preproc:
-            # QC on the re-preprocessed native image and its resampled labels.
             native_qc = build_native_qc(config)
             wf.connect(*labels_src, native_qc, "warped_labels")
             wf.connect(native_qc, "qc_image", qc, "image")

@@ -1,9 +1,7 @@
-"""Per-session position and image quality of a finished run, written to details/stats/sessions.csv.
+"""Tongue position and image quality per session, in details/stats/sessions.csv.
 
-head_*: the session's head-level registration (native to the segmenter's template) against the mean of the person's
-sessions. tongue_*: the template-to-session affine, and warp_*: the template-to-session warp inside the template
-tongue; the template is the mean of the sessions. tongue_scale and warp_* are part of the measured volume change.
-Image quality is measured in the session's own image around its final labels."""
+head_*: head position against the mean of the person's sessions. tongue_* and warp_*: affine and warp from the
+template to the session. tongue_scale and warp_* are part of the measured volume change."""
 from __future__ import annotations
 
 import csv
@@ -30,13 +28,13 @@ POSITION_LIMITS = {"tongue_shift_mm": 5.0, "tongue_rotation_deg": 2.25, "warp_me
 
 
 def position_flags(rows: list[dict]) -> list[str]:
-    """position_tpNN for each session of a multi-session run beyond any position limit."""
+    """position_tpNN for each session over a limit, in runs with two or more sessions."""
     over = lambda r: any(r.get(k) not in (None, "") and float(r[k]) > v for k, v in POSITION_LIMITS.items())
     return [f"position_tp{int(r['timepoint']):02d}" for r in rows if over(r)] if len(rows) > 1 else []
 
 
 def final_labels(out: Path) -> Path:
-    """The run's final template labels: after a re-apply the QA labels it kept, otherwise the last step that ran."""
+    """Path of the final template labels: the QA labels if they were applied, else the last step that ran."""
     kept = sst_dir(out) / "qa_labels.nii.gz"
     qa = json.loads(qa_applied_path(out).read_text()).get("qa_labels") if qa_applied_path(out).is_file() else None
     if qa:
@@ -61,9 +59,9 @@ def _robust(v):
 
 
 def image_quality(image, labels) -> dict:
-    """cnr: median absolute difference between the tissue 1.5 to 4 mm around the tongue, smoothed by 1 mm, and the
-    tongue's median intensity, over the tongue interior's robust SD. edge_sharpness (1/mm): median intensity gradient
-    on the tongue boundary over that difference. cv_<muscle>: robust coefficient of variation inside each muscle."""
+    """cnr: median difference between the tongue and the tissue 1.5 to 4 mm around the tongue (smoothed by 1 mm),
+    over the robust SD inside the tongue. edge_sharpness (1/mm): median gradient at the tongue boundary over the
+    same difference. cv_<muscle>: robust coefficient of variation."""
     img, lab_img = nib.load(str(image)), nib.load(str(labels))
     lab = np.rint(np.asanyarray(lab_img.dataobj)).astype(np.int16)
     if img.shape[:3] != lab.shape or not lab.any():
@@ -93,7 +91,7 @@ def image_quality(image, labels) -> dict:
 def session_metrics(out: Path) -> list[dict]:
     out = Path(out)
     if work_zip(out).is_file() and not reg_dir(out).is_dir():
-        raise ValueError(f"{out}: the registrations are in work.zip; unzip it into details/ first")
+        raise ValueError(f"{out}: the registrations are in work.zip. Unzip work.zip into details/ first")
     tps = json.loads(manifest_path(out).read_text())["timepoints"]
     heads = [ants_affine_ras(str(intermediate_dir(out) / "prep_crop" / f"tp{i:02d}" / "native2template_0GenericAffine.mat"))
              for i in range(len(tps))]
@@ -138,7 +136,7 @@ def session_metrics(out: Path) -> list[dict]:
 
 
 def write_session_metrics(out: Path) -> Path:
-    path, rows = stats_dir(Path(out)) / "sessions.csv", session_metrics(out)   # measured first: the table is whole or not there
+    path, rows = stats_dir(Path(out)) / "sessions.csv", session_metrics(out)
     path.parent.mkdir(parents=True, exist_ok=True)
 
     def write(tmp):

@@ -1,4 +1,4 @@
-# --- Python -----------------------------------------------------------------
+# Python
 __pycache__/
 *.py[cod]
 *$py.class
@@ -13,7 +13,7 @@ venv/
 env/
 .ipynb_checkpoints/
 
-# --- tooling ----------------------------------------------------------------
+# tools
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
@@ -22,22 +22,21 @@ env/
 htmlcov/
 .tox/
 
-# --- editors / OS -----------------------------------------------------------
+# editors
 .DS_Store
 .idea/
 .vscode/
 *.swp
 
-# --- QC build outputs (never commit) ----------------------------------------
+# QC builds
 derivatives/
 *-qc/
 tongue-seg-qc/
 qcbuild/
 *.zip
-# tongue_qc/ is the source package, not a build output.
 !tongue_qc/
 
-# --- ratings and imaging data (never commit) --------------------------------
+# ratings and imaging data
 *ratings*.csv
 tongue_qc_ratings.csv*
 *.csv.bak
@@ -45,6 +44,6 @@ tongue_qc_ratings.csv*
 *.nii
 *.nii.gz
 
-# Exceptions: the header-only template and any small fixture CSVs under tests/.
+# template and test files
 !ratings_template.csv
 !tests/**/*.csv

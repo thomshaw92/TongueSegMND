@@ -1,3 +1,3 @@
-"""Test package for Tongue-QC; puts the repository root on ``sys.path`` under pytest."""
+"""Tests of the rating app. Puts the qc folder on sys.path."""
 
 from __future__ import annotations

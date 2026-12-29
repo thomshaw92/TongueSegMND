@@ -1,4 +1,3 @@
-"""Each transform and label map reaches the right input of the nodes that carry the spatial invariants."""
 from __future__ import annotations
 
 from lats.config import LatsConfig, Timepoint

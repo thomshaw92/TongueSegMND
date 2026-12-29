@@ -1,4 +1,3 @@
-// The NIfTI reader must reproduce the nibabel-written phantoms voxel for voxel.
 import { test } from 'node:test';
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
@@ -10,7 +9,6 @@ const G = join(dirname(fileURLToPath(import.meta.url)), '..', 'golden');
 const nii = (n) => { const b = readFileSync(join(G, n)); return readNifti(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)); };
 const json = (n) => JSON.parse(readFileSync(join(G, n), 'utf8'));
 
-// exact match: same dims and no differing voxel
 const same = (got, want, name) => {
   assert.deepStrictEqual(got.dims, want.dims, `${name}: dims`);
   let diff = 0;

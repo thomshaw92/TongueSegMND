@@ -1,5 +1,3 @@
-"""Tests for :mod:`tongue_qc.montage`."""
-
 from __future__ import annotations
 
 import inspect
@@ -31,9 +29,6 @@ from .conftest import (
 GUTTER_PX = 2
 
 
-# Helpers
-
-
 def _seg_path(scan: Scan) -> Path:
     path = scan.seg_native if scan.space == "native" else scan.seg_template
     assert path is not None, f"scan has no seg for space {scan.space!r}"
@@ -41,7 +36,7 @@ def _seg_path(scan: Scan) -> Path:
 
 
 def _ras_labels(path: Path) -> np.ndarray:
-    """Load a label map the way the renderer must read it: canonical RAS, rounded."""
+    """Labels in RAS order, rounded."""
     img = nib.as_closest_canonical(nib.load(str(path)))
     return np.rint(np.asarray(img.get_fdata())).astype(np.int16)
 
@@ -59,7 +54,7 @@ def _bbox_1d(mask: np.ndarray, axis: int) -> tuple[int, int]:
     return int(hits[0]), int(hits[-1])
 
 
-#: Read from ``render_scan`` so the tests follow its default padding.
+# default padding of render_scan
 DEFAULT_PAD_FRAC: float = inspect.signature(render_scan).parameters["pad_frac"].default
 
 
@@ -67,7 +62,7 @@ def _expected_slices(
     mask: np.ndarray, axis: int, dim: int, n_frames: int = 6,
     pad_frac: float = DEFAULT_PAD_FRAC,
 ) -> list[int]:
-    """The expected slice indices: evenly spaced over the padded bbox, endpoints included."""
+    """Evenly spaced slices over the padded range."""
     lo, hi = _bbox_1d(mask, axis)
     span = hi - lo
     p = int(round(pad_frac * span))
@@ -107,9 +102,6 @@ def _matches_a_label(rgb: Sequence[int], labels: Sequence[int]) -> bool:
     )
 
 
-# Module-level constants
-
-
 def test_plane_axes_and_label_colours_are_fixed() -> None:
     assert PLANES == ("sagittal", "coronal", "axial")
     assert PLANE_AXIS == {"sagittal": 0, "coronal": 1, "axial": 2}
@@ -142,9 +134,6 @@ def test_montage_result_fields(normal_scan: Scan, out_dir: Path) -> None:
         assert all(isinstance(i, int) for i in res.slices[plane])
         w, h = res.frame_px[plane]
         assert w > 0 and h > 0
-
-
-# Strip layout
 
 
 @pytest.mark.parametrize("n_frames", [3, 6, 8])
@@ -203,7 +192,7 @@ def test_one_strip_per_plane_not_one_file_per_frame(normal_scan: Scan, out_dir: 
 def test_gutters_are_black_in_the_background_strip(normal_scan: Scan, out_dir: Path) -> None:
     res = render_scan(normal_scan, out_dir)
 
-    # The strip is a lossy JPEG, so the gutter need only read as black.
+    # JPEG is lossy, so the gap only has to look black
     for plane in PLANES:
         fw, _fh = res.frame_px[plane]
         arr = _grey(out_dir, res, f"{plane}_bg")
@@ -217,9 +206,6 @@ def test_gutters_are_black_in_the_background_strip(normal_scan: Scan, out_dir: P
 def test_no_contour_file_when_contour_is_false(normal_scan: Scan, out_dir: Path) -> None:
     render_scan(normal_scan, out_dir, contour=False)
     assert not list(out_dir.glob("*_ct.png"))
-
-
-# Slice selection
 
 
 def test_slice_indices_are_evenly_spaced_over_the_padded_bbox(
@@ -252,7 +238,6 @@ def test_slices_are_monotonic_in_bounds_and_span_the_padded_bbox(
 
         assert idx == sorted(idx), f"{plane} slice indices are not monotonic"
         assert all(0 <= i < dim for i in idx), f"{plane} slice index out of bounds"
-        # Both endpoints are included.
         assert idx[0] == a
         assert idx[-1] == b
         assert idx[0] <= lo and idx[-1] >= hi
@@ -265,9 +250,7 @@ def test_slices_clamp_when_the_seg_touches_the_volume_edge(
     seg = _ras_labels(_seg_path(edge_seg_scan))
     mask = seg > 0
 
-    # Fixture guarantee: the blob is clipped by the axis-0 low face ...
     assert _bbox_1d(mask, 0)[0] == 0
-    # ... and by the axis-2 high face.
     assert _bbox_1d(mask, 2)[1] == seg.shape[2] - 1
 
     assert res.slices["sagittal"][0] == 0
@@ -285,9 +268,6 @@ def test_edge_scan_strips_are_still_well_formed(edge_seg_scan: Scan, out_dir: Pa
         with _strip(out_dir, res, f"{plane}_bg") as bg, _strip(out_dir, res, f"{plane}_ov") as ov:
             assert bg.size == ov.size
             assert bg.size == (res.n_frames * fw + (res.n_frames - 1) * GUTTER_PX, fh)
-
-
-# Empty segmentation
 
 
 def test_empty_seg_falls_back_to_centre_and_still_renders(
@@ -309,7 +289,6 @@ def test_empty_seg_falls_back_to_centre_and_still_renders(
         assert len(idx) == res.n_frames
         assert idx == sorted(idx)
         assert all(0 <= i < dim for i in idx)
-        # Middle 50 % of the axis: centred and away from the volume faces.
         assert idx[0] > 0 and idx[-1] < dim - 1
         assert (idx[0] + idx[-1]) / 2 == pytest.approx(dim / 2, abs=2)
         assert dim * 0.4 <= idx[-1] - idx[0] <= dim * 0.7
@@ -326,9 +305,6 @@ def test_empty_seg_overlay_is_fully_transparent(empty_seg_scan: Scan, out_dir: P
         assert int(_rgba(out_dir, res, f"{plane}_ov")[..., 3].max()) == 0
 
 
-# Overlay pixels
-
-
 def test_overlay_alpha_is_binary_and_colours_are_label_colours(
     normal_scan: Scan, out_dir: Path
 ) -> None:
@@ -343,7 +319,7 @@ def test_overlay_alpha_is_binary_and_colours_are_label_colours(
         )
         opaque = alpha > 0
         assert opaque.any(), f"{plane}: overlay is empty for a non-empty seg"
-        # Nearest-neighbour resizing means no interpolated in-between colours.
+        # nearest neighbour, so no colours in between
         for rgb in np.unique(arr[opaque][:, :3], axis=0):
             assert _matches_a_label(rgb, (1, 2, 3, 4)), f"{plane}: stray colour {tuple(rgb)}"
             seen.add(tuple(int(v) for v in rgb))  # type: ignore[arg-type]
@@ -416,13 +392,10 @@ def test_float32_label_map_is_rounded_not_truncated(
     assert len(seen) == 4
 
 
-# Geometry: anisotropy correction
-
-
 def test_aspect_correction_makes_the_on_screen_pixel_isotropic(
     normal_scan: Scan, out_dir: Path
 ) -> None:
-    """Sagittal is already isotropic (0.5/0.5); coronal and axial need 0.8/0.5."""
+    """Sagittal is already isotropic (0.5/0.5), coronal and axial need 0.8/0.5."""
     res = render_scan(normal_scan, out_dir, crop_margin_mm=10_000.0)
 
     seg_file = _seg_path(normal_scan)
@@ -442,9 +415,7 @@ def test_aspect_correction_makes_the_on_screen_pixel_isotropic(
             f"(frame_px={(w, h)}, zooms={zooms})"
         )
 
-    # Sagittal must NOT be stretched by the 1.6 anisotropy factor.
     assert ratios["sagittal"] == pytest.approx(1.0, rel=0.05)
-    # Coronal/axial must be: uncorrected they would read 40/80 = 0.5.
     assert ratios["coronal"] == pytest.approx(0.8, rel=0.05)
     assert ratios["axial"] == pytest.approx(0.8, rel=0.05)
 
@@ -456,11 +427,8 @@ def test_long_edge_is_capped(normal_scan: Scan, out_dir: Path) -> None:
         assert max(w, h) <= 32, f"{plane} frame {w}x{h} exceeds max_frame_px"
 
 
-# Windowing
-
-
 def test_windowing_uses_nonzero_voxels_only(narrow_band_scan: Scan, out_dir: Path) -> None:
-    """Tissue lives in a narrow band far from zero on a mostly-empty grid."""
+    """Tissue in a narrow band far from 0, on a mostly empty grid."""
     res = render_scan(narrow_band_scan, out_dir)
 
     for plane in PLANES:
@@ -477,7 +445,6 @@ def test_windowing_uses_nonzero_voxels_only(narrow_band_scan: Scan, out_dir: Pat
 def test_render_does_not_crash_on_a_nearly_blank_image(
     scan_dir_factory: Callable[..., Path], out_dir: Path
 ) -> None:
-    """Fewer than 100 nonzero voxels: the window falls back to min/max."""
     d = scan_dir_factory("BLANK01_1")
     shape = NATIVE_SHAPE
     affine = diagonal_affine(shape, NATIVE_ZOOMS)
@@ -493,9 +460,6 @@ def test_render_does_not_crash_on_a_nearly_blank_image(
     for plane in PLANES:
         with _strip(out_dir, res, f"{plane}_bg") as bg:
             assert bg.size[0] > 0 and bg.size[1] > 0
-
-
-# Template space and determinism
 
 
 def test_template_space_renders_from_the_warped_pair(
@@ -515,7 +479,6 @@ def test_template_space_renders_from_the_warped_pair(
 def test_result_space_is_the_space_actually_rendered(
     normal_scan: Scan, template_scan: Scan, out_dir: Path, tmp_path: Path
 ) -> None:
-    """``MontageResult.space`` is what build.py records."""
     assert render_scan(normal_scan, out_dir).space == "native"
 
     t_dir = tmp_path / "template_out"
@@ -526,7 +489,6 @@ def test_result_space_is_the_space_actually_rendered(
 def test_result_space_reports_native_when_template_degrades(
     scan_dir_factory: Callable[..., Path], out_dir: Path
 ) -> None:
-    """A template request with no warped pair falls back, and says so."""
     path = scan_dir_factory("DEGRADE_1", with_seg_template=False, with_reg_warped=False)
     scan = scan_from_dir(path, "template")
 

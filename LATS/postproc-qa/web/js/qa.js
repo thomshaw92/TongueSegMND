@@ -1,11 +1,10 @@
 export const QA_DIR = ['derivatives', 'lats-qa'];
 export const LATS_DIR = ['derivatives', 'lats'];
-// Optional list of run folder names, one per line; when present only those runs (and their sessions) are shown, in that order.
+// Optional: run folder names to show, one per line, in this order.
 export const SCOPE_FILE = [...QA_DIR, 'qa_scope.txt'];
 const KINDS = ['longitudinal', 'cross-sectional'];
 
-// The folder holding the longitudinal/ and cross-sectional/ run folders: derivatives/lats, else the first found up to two
-// folders down, looking first in folders with fewer entries.
+// Folder with longitudinal/ and cross-sectional/: derivatives/lats, else up to two folders down, smallest folders first.
 export async function runsDir(list) {
   const holds = (entries) => entries.some(e => e.kind === 'directory' && KINDS.includes(e.name));
   if (holds(await list(LATS_DIR))) return LATS_DIR;
@@ -67,7 +66,7 @@ export function templateLabelsName(sub, ses) {
   return [sub, ses, 'space-sst', 'desc-qa', 'dseg'].filter(Boolean).join('_') + '.nii.gz';
 }
 
-// A template included as LATS left it needs no re-apply: its sessions already carry these labels and this midline.
+// Included without changes: no re-apply needed.
 export const asLats = (t, r) => !t.reapplied && r.status === 'done' && r.decision === 'include' && !!r.unchanged;
 
 export const sidecarName = (labels) => labels.replace(/\.nii\.gz$/, '.json');
@@ -77,11 +76,11 @@ export function sesOf(imageName) {
   return m ? m[1] : null;
 }
 
-// sha256(parts) gives a file's hex digest, or null if it is missing; readText(parts) a file's text, or null.
+// sha256 and readText return null for a missing file.
 export async function discover(list, readJson, sha256, readText = async () => null) {
   const items = [], dir = await runsDir(list);
   const exists = async (parts) => (await list(parts.slice(0, -1))).some(e => e.kind === 'file' && e.name === parts.at(-1));
-  // A session's image: BIDS under the folder, else the longest tail of the path LATS recorded that exists under it.
+  // BIDS path of a session's image, else the longest tail of the recorded path that exists here.
   const findImage = async (bids, recorded) => {
     if (await exists(bids)) return bids;
     const p = String(recorded || '').split('/').filter(Boolean);
@@ -103,16 +102,16 @@ export async function discover(list, readJson, sha256, readText = async () => nu
       const labels = templateLabelsName(sub, ses);
       const flagsName = top.find(n => n.endsWith('_flags.json'));
       const flags = flagsName ? [...base, flagsName] : null;
-      // Sessions of a re-applied run open only while qa_applied.json matches the QA labels and record on disk.
+      // After a re-apply, sessions open only if LATS applied the QA labels and record now on disk.
       const done = await readJson([...det, 'qa_applied.json']);
       const applied = !!done && done.sha256 === await sha256([...qaFolder, labels])
         && done.sidecar_sha256 === await sha256([...qaFolder, sidecarName(labels)]);
       const appliedSha = applied ? `${done.sha256} ${done.sidecar_sha256}` : null;
       const fixed = inSst('sst_seg_autofix.nii.gz'), unfixed = [...det, 'sst', seg];
       const template = { pass: 'template', id: run, sub, ses: ses || null, image: [...base, image], flags,
-        labelsIn: fixed || unfixed, unfixed: fixed && unfixed,   // the labels LATS finished with, and those before its fixes
-        reapplied: !!done,   // QA labels were applied to this run, so its sessions no longer carry the labels LATS made
-        edited: done && !applied ? inSst('qa_labels.nii.gz') : null,   // labels applied to the run from elsewhere
+        labelsIn: fixed || unfixed, unfixed: fixed && unfixed,   // labels after and before the fixes
+        reapplied: !!done,   // QA labels applied before
+        edited: done && !applied ? inSst('qa_labels.nii.gz') : null,   // applied labels that are not in lats-qa
         midline: [inSst('midline.json'), pre.includes('midline.json') && [...det, 'pre_qa', 'midline.json']].filter(Boolean),
         qaFolder, labels, sidecar: sidecarName(labels), sessions: [] };
       items.push(template);
@@ -139,8 +138,7 @@ export async function discover(list, readJson, sha256, readText = async () => nu
   return items;
 }
 
-// A template's hashes are read when needed (each template image is megabytes): when it is opened, or at the start for
-// runs already rated. Undefined means not read yet; null means the file could not be read.
+// Hash the files of a template when first needed. undefined: not read yet. null: unreadable.
 export async function hashTemplate(t, sha256) {
   if (t.templateSha === undefined) [t.templateSha, t.labelsInSha] = [await sha256(t.image), await sha256(t.labelsIn)];
   return t;

@@ -1,4 +1,4 @@
-"""Per-session intensity preprocessing: N4 bias correction then denoising."""
+"""N4 and denoising of each session."""
 from __future__ import annotations
 
 from nipype.interfaces.utility import Function
@@ -16,7 +16,7 @@ def _preprocess_one(
     threads: int,
     output_dir: str,
 ) -> tuple[str, str]:
-    """N4 -> denoise one session. Returns (preprocessed_path, report_json)."""
+    """Return (image, report json)."""
     import json
     import os
     import subprocess
@@ -33,7 +33,6 @@ def _preprocess_one(
     env = dict(os.environ)
     env["ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS"] = str(threads)
 
-    # Input check.
     in_img = load_checked(image)
     in_shape = tuple(int(s) for s in in_img.shape)
     in_affine = np.asarray(in_img.affine)
@@ -67,13 +66,11 @@ def _preprocess_one(
 
     final = od / f"{tag}_preproc.nii.gz"
     if current == str(image):
-        # Nothing requested; copy through so the graph has a stable output.
         import shutil
         shutil.copy(image, final)
     else:
         os.replace(current, final)
 
-    # Output checks: geometry preserved, intensities finite and non-empty.
     out_img = nib.load(str(final))
     data = np.asarray(out_img.get_fdata())
     check_finite_nonempty(data, f"{tag} preprocessed")
@@ -83,7 +80,7 @@ def _preprocess_one(
     if not np.allclose(np.asarray(out_img.affine), in_affine, atol=1e-3):
         raise CheckError(f"{tag}: preprocessing changed the affine")
 
-    # Soft warning: a large intensity-scale change suggests a failed N4.
+    # a large change in intensity can mean that N4 failed
     in_data = np.asarray(in_img.get_fdata())
     r0 = float(np.percentile(in_data[in_data > 0], 95)) if (in_data > 0).any() else 0.0
     r1 = float(np.percentile(data[data > 0], 95)) if (data > 0).any() else 0.0
@@ -96,7 +93,6 @@ def _preprocess_one(
 
 
 def build_preprocess(config: LatsConfig) -> pe.MapNode:
-    """MapNode over sessions. Consumes the raw image list from config."""
     node = pe.MapNode(
         Function(
             input_names=["image", "timepoint_idx", "do_n4", "do_denoise",

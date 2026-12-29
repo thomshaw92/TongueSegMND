@@ -1,4 +1,4 @@
-"""Assemble the single-file Tongue-QC rating app."""
+"""Make the page of the rating app."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any, Final
 
 ASSET_DIR: Final[Path] = Path(__file__).parent / "assets"
 
-#: Template placeholders, in substitution order; the manifest must stay last.
+# placeholders in the template, the manifest must stay last
 PLACEHOLDERS: Final[tuple[str, ...]] = (
     "{{CSS}}",
     "{{JS}}",
@@ -24,7 +24,6 @@ _CLOSE_STYLE: Final[re.Pattern[str]] = re.compile(r"</(?=\s*style)", re.IGNORECA
 
 
 def _read_asset(name: str) -> str:
-    """Read one file from ``tongue_qc/assets``."""
     path = ASSET_DIR / name
     if path.is_file():
         return path.read_text(encoding="utf-8")
@@ -34,19 +33,18 @@ def _read_asset(name: str) -> str:
 
 
 def _js_literal(value: Any) -> str:
-    """Encode ``value`` as a JSON literal that is safe inside a ``<script>``."""
+    """JSON that is safe inside <script>."""
     text = json.dumps(value, ensure_ascii=True, separators=(",", ":"))
     return text.replace("</", "<\\/")
 
 
 def _js_string(text: str) -> str:
-    """Encode a free-text value as a JS string literal with no ``{`` in it."""
+    """JavaScript string without {."""
     return _js_literal(text).replace("{", "\\u007b")
 
 
 def render_html(manifest: dict, *, rater: str = "", seed_ratings: str = "",
                 scale_html: str = "") -> str:
-    """Return the complete, self-contained Tongue-QC HTML document."""
     css = _CLOSE_STYLE.sub(r"<\\/", _read_asset("app.css"))
     js = _CLOSE_SCRIPT.sub(r"<\\/", _read_asset("app.js"))
     for name, body in (("app.css", css), ("app.js", js)):
@@ -59,7 +57,7 @@ def render_html(manifest: dict, *, rater: str = "", seed_ratings: str = "",
     doc = doc.replace("{{JS}}", js)
     doc = doc.replace("{{RATER}}", _js_string(str(rater or "")))
     doc = doc.replace("{{SEED_RATINGS}}", _js_string(str(seed_ratings or "")))
-    # Escape "{" so the scale HTML cannot reintroduce a placeholder.
+    # the scale text must not hold a placeholder
     doc = doc.replace("{{SCALE}}", str(scale_html or "").replace("{", "&#123;"))
     doc = doc.replace("{{MANIFEST}}", _js_literal(manifest))
 

@@ -1,6 +1,5 @@
-"""Lay out a finished LATS run: the key files at the top level under BIDS names, everything else in details/, and the
-working files in work.zip, first measuring each session's position and image quality if the run has no
-details/stats/sessions.csv yet. Also converts a finished run from an older LATS, which kept everything at the top level."""
+"""Lay out a finished run: main files at the top under BIDS names, the rest in details/ and work.zip. Runs from an
+older LATS are moved to this layout too."""
 from __future__ import annotations
 
 import argparse
@@ -22,7 +21,7 @@ def old_layout(out: Path) -> bool:
 
 
 def convert(out: Path) -> None:
-    """Moves an older LATS run's outputs into details/."""
+    """Move the files of an older run into details/."""
     details_dir(out).mkdir(exist_ok=True)
     for n in OLD_LAYOUT:
         if (out / n).exists():
@@ -38,7 +37,7 @@ def arranged(out: Path) -> bool:
 
 
 def names(out: Path) -> tuple[str, list[str], str]:
-    """(subject, session labels, prefix of the run's files), from inputs.txt or the run's image names."""
+    """Subject, session labels and file prefix, from inputs.txt or the image names."""
     tps = json.loads(manifest_path(out).read_text())["timepoints"]
     given = (out / "inputs.txt").read_text().split() if (out / "inputs.txt").is_file() else []
     files = [Path(g).name for g in (given if len(given) == len(tps) else [t["image"] for t in tps])]
@@ -52,7 +51,7 @@ def names(out: Path) -> tuple[str, list[str], str]:
 
 
 def _targets(out: Path):
-    """(sessions, prefix, files copied to the top level, tables copied with a session column) as (source, target)."""
+    """Sessions, prefix, files to copy and tables to copy, as (source, target)."""
     sub, ses, prefix = names(out)
     copies = [(sst_dir(out) / "T_template0.nii.gz", out / f"{prefix}_template.nii.gz"),
               (final_labels(out), out / f"{prefix}_template_labels.nii.gz")]
@@ -67,7 +66,7 @@ def _targets(out: Path):
 
 
 def clear(out: Path) -> None:
-    """Removes the top-level files arrange writes for this run."""
+    """Delete the top-level files of a run."""
     out = Path(out)
     if not manifest_path(out).is_file():
         return
@@ -79,7 +78,7 @@ def clear(out: Path) -> None:
 
 
 def pack(out: Path) -> None:
-    """Zips details/intermediate into work.zip, leaving out the cropped tongues, and checks the zip before deleting."""
+    """Zip details/intermediate into work.zip without the cropped tongues, check the zip, then delete the folder."""
     src = intermediate_dir(out)
     files = [p for p in sorted(src.rglob("*")) if p.is_file() and not p.name.endswith("_cropEnhanced.nii.gz")]
     if not files:
@@ -88,7 +87,7 @@ def pack(out: Path) -> None:
         with zipfile.ZipFile(work_zip(out)) as z:
             whole = z.testzip() is None and {p.relative_to(details_dir(out)).as_posix() for p in files} <= set(z.namelist())
         if not whole:
-            raise RuntimeError(f"{out} has both work.zip and unzipped working files in {src}; remove one of them")
+            raise RuntimeError(f"{out} has both work.zip and unzipped working files in {src}. Remove one of them")
     else:
         part = work_zip(out).with_suffix(".zip.part")
         with zipfile.ZipFile(part, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
@@ -96,7 +95,7 @@ def pack(out: Path) -> None:
                 z.write(p, p.relative_to(details_dir(out)))
         with zipfile.ZipFile(part) as z:
             if z.testzip() is not None or len(z.namelist()) != len(files):
-                raise RuntimeError(f"{part} failed its check; the working files are kept")
+                raise RuntimeError(f"{part} failed its check. The working files are kept")
         part.replace(work_zip(out))
     for p in src.rglob("*"):
         if p.is_file() and not p.name.endswith("_cropEnhanced.nii.gz"):
@@ -107,7 +106,7 @@ def pack(out: Path) -> None:
 
 
 def unpack(out: Path) -> None:
-    """Puts work.zip back into details/ for a re-apply."""
+    """Unzip work.zip into details/ for a re-apply."""
     z = work_zip(out)
     if not z.is_file():
         return

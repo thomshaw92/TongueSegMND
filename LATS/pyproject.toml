@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "lats"
 version = "0.1.0"
-description = "Longitudinal Automatic Tongue Segmentation (Nipype workflow)"
+description = "Longitudinal Automatic Tongue Segmentation"
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "Thom Shaw" }]
@@ -13,9 +13,9 @@ dependencies = [
     "nipype>=1.8",
     "nibabel>=5.0",
     "numpy>=1.24",
-    "scipy>=1.10",        # smoothing, gradients
-    "scikit-image>=0.20", # marching cubes: surface area, sphericity, STL
-    "matplotlib>=3.6",    # QC montages
+    "scipy>=1.10",
+    "scikit-image>=0.20",
+    "matplotlib>=3.6",
 ]
 
 [project.optional-dependencies]

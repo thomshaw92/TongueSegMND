@@ -5,7 +5,7 @@ import * as P from '../../web/js/postproc.js';
 const dims = [5, 6, 7], zooms = [1, 0.8, 1.2], L = Int32Array.from({ length: 210 }, (_, i) => (7 * i) % 5);
 const close = (a, b, name) => a.forEach((x, i) => assert.ok(Math.abs(x - b[i]) < 1e-9, `${name}: ${a} vs ${b}`));
 
-test('largestPiece keeps only the first of two equal pieces, as LATS does', () => {
+test('largestPiece keeps the first of two equal pieces', () => {
   const d = [5, 2, 2], two = new Int32Array(20);
   for (let i = 0; i < 4; i++) { two[i] = 1; two[16 + i] = 3; }
   assert.deepStrictEqual([...P.largestPiece(two, d)], [1, 1, 1, 1, ...new Array(16).fill(0)]);
